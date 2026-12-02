@@ -1,0 +1,188 @@
+/* Butler – Aussehen. Ruhig und groß für Oma und Opa, verspielt für die Helfer. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0A1626);--alt:light-dark(#F2F5F9,#11223A);--card:light-dark(#ffffff,#0F1E33);
+--line:light-dark(#D5DDE6,#24364F);--ink:light-dark(#0E1B2C,#E8EEF5);--muted:light-dark(#4F5E70,#9AAABD);
+--brand:light-dark(#0B3B6F,#4F8FD6);--deep:light-dark(#072447,#1B3A63);--onb:light-dark(#ffffff,#06121F);
+--tint:light-dark(#DCE8F5,#16304F);--sig:light-dark(#00A8C8,#22C3E0);--ok:light-dark(#1F7A4D,#4CC38A);
+--okbg:light-dark(#E3F3EA,#123222);--warn:light-dark(#9A5B00,#F0A43A);--warnbg:light-dark(#FFF3DC,#33270F);
+--red:light-dark(#B3261E,#F2867E);--redbg:light-dark(#FBEBEA,#3A1715);--artbg:light-dark(#EEF3F8,#1A2C45);--gold:#FFB400;
+--r:16px;--shadow:0 1px 2px rgb(0 0 0/.06),0 4px 14px rgb(11 59 111/.08)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:17px/1.5 Inter,"Segoe UI",Arial,sans-serif;-webkit-text-size-adjust:100%;overflow-x:clip}
+body.big{font-size:20px}
+h1,h2,h3{font-family:"Space Grotesk","Segoe UI",Arial,sans-serif;letter-spacing:-.02em;line-height:1.15;margin:0}
+h1{font-size:1.75em}h2{font-size:1.3em}h3{font-size:1.08em}
+p{margin:.4em 0}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--sig);outline-offset:2px}
+svg{display:block}
+.wrap{max-width:1180px;margin:0 auto;padding:16px max(16px,env(safe-area-inset-left)) 120px max(16px,env(safe-area-inset-right))}
+.muted{color:var(--muted)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.between{justify-content:space-between}
+.stack>*+*{margin-top:12px}
+.grow{flex:1}
+
+/* Kopfzeile */
+.top{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}
+.top .in{max-width:1180px;margin:0 auto;display:flex;align-items:center;gap:12px;padding:10px max(16px,env(safe-area-inset-left))}
+.top .logo{width:40px;height:40px;flex:none}
+.top b{font-family:"Space Grotesk",sans-serif;font-size:20px}
+.top .sp{flex:1}
+
+/* Knöpfe */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:12px;padding:12px 18px;min-height:48px;font-weight:600;background:var(--brand);color:var(--onb);text-decoration:none}
+.btn svg{width:22px;height:22px}
+.btn.sec{background:var(--tint);color:var(--brand)}
+.btn.ghost{background:transparent;color:var(--brand);border:1.5px solid var(--line)}
+.btn.ok{background:var(--ok);color:#fff}
+.btn.warn{background:var(--warnbg);color:var(--warn)}
+.btn.red{background:var(--redbg);color:var(--red)}
+.btn.small{min-height:40px;padding:8px 12px;font-size:15px}
+.btn.wide{width:100%}
+.btn:disabled{opacity:.5;cursor:default}
+.big .btn{min-height:60px;font-size:20px;padding:14px 22px}
+.iconbtn{border:0;background:var(--tint);color:var(--brand);width:44px;height:44px;border-radius:12px;display:grid;place-items:center;flex:none}
+.iconbtn svg{width:22px;height:22px}
+
+/* Karten */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;box-shadow:var(--shadow)}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:14px;font-weight:600;background:var(--tint);color:var(--brand);white-space:nowrap}
+.pill.ok{background:var(--okbg);color:var(--ok)}
+.pill.warn{background:var(--warnbg);color:var(--warn)}
+.pill.red{background:var(--redbg);color:var(--red)}
+.pill.gold{background:#FFF1C7;color:#7a5200}
+
+/* Formulare */
+label.f{display:block;font-weight:600;margin:14px 0 6px}
+.in-f{width:100%;border:1.5px solid var(--line);background:var(--card);border-radius:12px;padding:12px 14px;min-height:50px}
+textarea.in-f{min-height:110px;resize:vertical}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1.5px solid var(--line);background:var(--card);border-radius:999px;padding:10px 16px;font-weight:600;min-height:48px}
+.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:var(--onb)}
+.check{display:flex;gap:10px;align-items:center;margin:10px 0;font-weight:500}
+.check input{width:24px;height:24px}
+
+/* Begrüßung */
+.hello{display:flex;gap:18px;align-items:center;margin:8px 0 22px}
+.hello .fig{width:96px;height:96px;flex:none}
+.hello h1{font-size:2em}
+.big .hello h1{font-size:2.1em}
+
+/* Kacheln für Oma und Opa */
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px}
+.tile{border:1.5px solid var(--line);background:var(--card);border-radius:20px;padding:20px;text-align:left;display:flex;flex-direction:column;gap:12px;min-height:150px;box-shadow:var(--shadow)}
+.tile .ic{width:56px;height:56px;border-radius:16px;background:var(--tint);color:var(--brand);display:grid;place-items:center}
+.tile .ic svg{width:32px;height:32px}
+.tile b{font-family:"Space Grotesk",sans-serif;font-size:1.2em;line-height:1.15}
+.tile span{color:var(--muted);font-size:.85em}
+a.tile{color:var(--ink);text-decoration:none}
+.tile.main{background:var(--deep);color:#fff;border-color:var(--deep)}
+.tile.main .ic{background:rgb(255 255 255/.14);color:#fff}
+.tile.main span{color:rgb(255 255 255/.8)}
+@media(min-width:700px){.tile.main{grid-column:span 2}}
+
+/* Anfragen-Liste */
+.req{display:flex;gap:14px;align-items:flex-start}
+.req .ic{width:48px;height:48px;border-radius:14px;background:var(--tint);color:var(--brand);display:grid;place-items:center;flex:none}
+.req .ic svg{width:26px;height:26px}
+.req h3{margin-bottom:2px}
+.req .meta{color:var(--muted);font-size:.9em}
+.list{display:grid;gap:12px}
+.thumbs{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.thumbs .art{width:44px;height:44px;border-radius:10px}
+
+/* Laden */
+.shop{display:grid;gap:18px}
+@media(min-width:900px){.shop{grid-template-columns:1fr 340px;align-items:start}.basket{position:sticky;top:84px}}
+.cats{display:flex;gap:8px;overflow-x:auto;padding:4px 0 10px;scrollbar-width:none;position:sticky;top:61px;background:var(--bg);z-index:5}
+.cats .chip{flex:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.prod{position:relative;border:1.5px solid var(--line);background:var(--card);border-radius:18px;padding:10px;text-align:left;display:flex;flex-direction:column;gap:6px}
+.prod[data-in]{border-color:var(--sig);box-shadow:0 0 0 2px var(--sig) inset}
+.prod b{font-size:.95em;line-height:1.25}
+.prod small{color:var(--muted)}
+.prod .q{position:absolute;top:8px;right:8px;background:var(--sig);color:#fff;border-radius:999px;min-width:34px;height:34px;display:grid;place-items:center;font-weight:700;padding:0 8px}
+.art{display:block;aspect-ratio:1;border-radius:14px;background:var(--artbg);overflow:hidden}
+.art img,.art svg{width:100%;height:100%;object-fit:contain;background:#fff}
+.art svg{background:transparent}
+.basket .item{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.basket .item .art{width:54px;height:54px;flex:none}
+.basket .item .nm{flex:1;line-height:1.25}
+.qty{display:flex;align-items:center;gap:6px}
+.qty button{width:40px;height:40px;border-radius:10px;border:0;background:var(--tint);color:var(--brand);font-size:22px;font-weight:700}
+.qty b{min-width:22px;text-align:center}
+.bar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--deep);color:#fff;padding:12px max(16px,env(safe-area-inset-left)) calc(12px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:center}
+@media(min-width:900px){.bar.shopbar{display:none}}
+.search{display:flex;gap:8px;margin-bottom:10px}
+
+/* Einkaufsliste beim Helfer */
+.buy{display:flex;gap:12px;align-items:center;padding:10px;border-radius:14px;border:1.5px solid var(--line);background:var(--card);width:100%;text-align:left}
+.buy .art{width:64px;height:64px;flex:none}
+.buy[aria-pressed=true]{opacity:.55}
+.buy[aria-pressed=true] b{text-decoration:line-through}
+.buy .tick{width:34px;height:34px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;flex:none}
+.buy[aria-pressed=true] .tick{background:var(--ok);border-color:var(--ok);color:#fff}
+.buy .tick svg{width:20px;height:20px}
+
+/* Helfer-Tabs */
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom)}
+.tabs a{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 4px;color:var(--muted);text-decoration:none;font-size:13px;font-weight:600}
+.tabs a svg{width:24px;height:24px}
+.tabs a[aria-current=page]{color:var(--brand)}
+.tabs .n{background:var(--red);color:#fff;border-radius:999px;font-size:11px;padding:0 6px;margin-left:2px}
+
+/* Punkte */
+.score{background:linear-gradient(135deg,var(--deep),var(--brand));color:#fff;border-radius:20px;padding:18px;display:flex;gap:16px;align-items:center}
+.score .num{font-family:"Space Grotesk",sans-serif;font-size:40px;font-weight:700;line-height:1}
+.score .lvl{height:10px;border-radius:99px;background:rgb(255 255 255/.2);overflow:hidden;margin-top:8px}
+.score .lvl i{display:block;height:100%;background:var(--gold);border-radius:99px}
+.rank{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.rank .pos{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;background:var(--tint);color:var(--brand);flex:none}
+.rank .pos.g1{background:var(--gold);color:#3a2600}
+.rank.me{background:var(--tint);border-radius:12px;padding:10px}
+
+/* Kommentare */
+.cm{background:var(--alt);border-radius:14px;padding:10px 14px}
+.cm small{color:var(--muted)}
+
+/* Dialog */
+dialog{border:0;border-radius:22px;padding:0;max-width:min(560px,calc(100vw - 24px));width:100%;background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgb(0 0 0/.3)}
+dialog::backdrop{background:rgb(7 36 71/.45)}
+dialog .db{padding:22px;max-height:80vh;overflow:auto}
+dialog .df{padding:14px 22px 22px;display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
+
+/* Hinweis */
+.toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:100;background:var(--ink);color:var(--bg);border-radius:14px;padding:12px 18px;font-weight:600;max-width:calc(100vw - 32px);box-shadow:0 10px 30px rgb(0 0 0/.25)}
+.toast.err{background:var(--red);color:#fff}
+.empty{text-align:center;padding:30px 10px;color:var(--muted)}
+.empty .fig{width:90px;height:90px;margin:0 auto 10px}
+.center{max-width:440px;margin:6vh auto 0}
+.who{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+.who button{border:1.5px solid var(--line);background:var(--card);border-radius:22px;padding:26px;font-family:"Space Grotesk",sans-serif;font-size:28px;font-weight:700;box-shadow:var(--shadow)}
+table.t{width:100%;border-collapse:collapse}
+table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.code{font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all;background:var(--alt);padding:10px;border-radius:10px}
+.offgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}
+.offgrid button{border:1.5px solid var(--line);background:#fff;border-radius:12px;padding:6px;font-size:12px;color:#333}
+.offgrid img{width:100%;aspect-ratio:1;object-fit:contain}
+.confetti{position:fixed;inset:0;pointer-events:none;z-index:200;overflow:hidden}
+.confetti i{position:absolute;top:-20px;width:10px;height:14px;border-radius:2px;animation:fall 1.6s ease-in forwards}
+@keyframes fall{to{transform:translateY(110vh) rotate(720deg)}}
+@media (prefers-reduced-motion:reduce){.confetti{display:none}}
+
+/* Handy: kompakter */
+@media (max-width:560px){
+  .tiles{grid-template-columns:1fr 1fr;gap:10px}
+  .tile{padding:14px;min-height:0;gap:8px;border-radius:16px}
+  .tile .ic{width:46px;height:46px}
+  .tile b{font-size:1.05em}
+  .tile span{font-size:.8em}
+  .tile.main{grid-column:span 2}
+  .hello{gap:12px}
+  .hello .fig{width:64px;height:64px}
+  .hello h1,.big .hello h1{font-size:1.5em}
+  .grid{grid-template-columns:1fr 1fr}
+}
