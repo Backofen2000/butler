@@ -1,6 +1,6 @@
 /* Butler – die App. Ohne Baukasten, läuft direkt im Browser. */
 'use strict';
-
+ 
 /* ---------- Grundlagen ---------- */
 const CFG = window.BUTLER_CONFIG || {};
 const $ = (s, el = document) => el.querySelector(s);
@@ -8,7 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active';
 const DOMAIN = '@butler.app';
-
+ 
 const TYPES = {
   einkauf: ['Einkaufen', 'Mit Bildern wie im Laden'],
   fahrt: ['Fahrdienst', 'Arzt, Friseur, Besuch'],
@@ -28,7 +28,7 @@ const CATS = [['obst', 'Obst und Gemüse'], ['kuehl', 'Kühlregal'], ['fleisch',
 const DUE = { heute: 'Heute', woche: 'Diese Woche', irgendwann: 'Irgendwann', datum: 'Bis zum …' };
 const STATUS = { entwurf: ['Entwurf', ''], offen: ['Wartet auf Helfer', 'warn'], uebernommen: ['In Arbeit', ''], erledigt: ['Erledigt', 'ok'], storniert: ['Zurückgezogen', 'red'] };
 const STORES = { aldi: 'Aldi', ecenter: 'E-Center', egal: 'Egal' };
-
+ 
 /* ---------- Konten auf diesem Gerät ----------
    Jede angemeldete Person hat ihren eigenen Supabase-Zugang. So können Oma und Opa
    auf dem iPad zwischen sich wechseln, ohne jedes Mal ein Passwort einzutippen. */
@@ -49,7 +49,7 @@ const accounts = () => store.get(ACC_KEY, []);
 let sb = null;      // aktiver Zugang
 let me = null;      // aktives Profil
 const cache = { products: null, people: null, groups: null };
-
+ 
 /* ---------- Kleine Helfer ---------- */
 function toast(msg, err) {
   document.querySelectorAll('.toast').forEach(t => t.remove());
@@ -127,7 +127,7 @@ function greeting() {
 const name = id => cache.people?.[id]?.display_name || 'Jemand';
 const isParent = () => me?.role === 'eltern';
 const isAdmin = () => me?.role === 'admin';
-
+ 
 /* ---------- Produkte ---------- */
 async function products() {
   if (!cache.products) {
@@ -146,7 +146,7 @@ function art(p, cls = 'art') {
 function itemProduct(it) {
   return it.product_id ? cache.products?.[it.product_id] : { name: it.custom_name, shape: 'custom', color: '#8593A3', color2: '#8593A3', label: '' };
 }
-
+ 
 async function people() {
   if (!cache.people) {
     const rows = await q(sb.from('profiles').select('*'));
@@ -154,7 +154,7 @@ async function people() {
   }
   return cache.people;
 }
-
+ 
 /* ---------- Anmeldung ---------- */
 async function activate(username) {
   sb = client(username);
@@ -195,7 +195,7 @@ async function logout() {
   location.hash = '#/';
   route();
 }
-
+ 
 /* ---------- Live-Aktualisierung ---------- */
 let channel = null, refreshTimer = null;
 function listen() {
@@ -215,7 +215,7 @@ function softRefresh() {
     route(true);
   }, 600);
 }
-
+ 
 /* ---------- Kopf und Navigation ---------- */
 function header(title, back) {
   const switchBtn = isParent() && accounts().length > 1
@@ -235,14 +235,14 @@ function tabs(cur, counts = {}) {
   if (isAdmin()) t.splice(3, 0, ['admin', 'Verwalten', '#/admin']);
   return `<nav class="tabs">${t.map(([k, l, h]) => `<a href="${h}" ${k === cur ? 'aria-current="page"' : ''}>${TAB_ICONS[k]}<span>${l}${counts[k] ? `<span class="n">${counts[k]}</span>` : ''}</span></a>`).join('')}</nav>`;
 }
-
+ 
 /* ---------- Router ---------- */
 async function route(soft) {
   const scrollY = window.scrollY;
   if (!CFG.url || !CFG.anonKey) return renderNoConfig();
   const h = location.hash.replace(/^#\/?/, '');
   const [page, arg] = h.split('/');
-
+ 
   if (!me) {
     const list = accounts();
     const active = store.get(ACTIVE_KEY);
@@ -268,14 +268,14 @@ async function route(soft) {
   if (soft) window.scrollTo(0, scrollY); else window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', () => route());
-
+ 
 /* ---------- Ohne Einstellungen ---------- */
 function renderNoConfig() {
   app().innerHTML = `<div class="wrap center card stack"><span class="fig" style="width:90px;display:block">${BUTLER}</span>
     <h1>Fast geschafft</h1><p>In der Datei <b>config.js</b> fehlen noch die Supabase-Adresse und der öffentliche Schlüssel.
     Bitte nach der Anleitung (Schritt 4) eintragen.</p></div>`;
 }
-
+ 
 /* ---------- Anmelden ---------- */
 function renderLogin(more) {
   app().innerHTML = `<main class="wrap"><div class="center stack">
@@ -297,7 +297,7 @@ function renderLogin(more) {
     b.disabled = false;
   };
 }
-
+ 
 /* „Mit wem habe ich die Ehre?“ – für das gemeinsame iPad */
 async function renderWho() {
   const list = accounts();
@@ -319,7 +319,7 @@ async function renderWho() {
     if (await activate(b.dataset.u)) { location.hash = '#/'; route(); }
   };
 }
-
+ 
 /* ---------- Startseite Oma und Opa ---------- */
 async function myRequests(all) {
   let qq = sb.from('requests').select('*').neq('status', 'entwurf').order('created_at', { ascending: false });
@@ -361,7 +361,7 @@ function bindHeader() {
   const s = $('[data-act=switch]');
   if (s) s.onclick = () => { location.hash = '#/wer'; };
 }
-
+ 
 /* ---------- Laden: Einkaufen mit Bildern ---------- */
 let shopCat = 'obst', shopSearch = '';
 async function renderShop() {
@@ -376,7 +376,7 @@ async function renderShop() {
   const shown = Object.values(P).filter(p => p.active && (term ? p.name.toLowerCase().includes(term) : shopCat === 'oft' ? frequent.includes(p.id) : p.category === shopCat));
   const count = items.reduce((s, i) => s + i.qty, 0);
   const sent = list.status !== 'entwurf';
-
+ 
   app().innerHTML = header('Einkaufen', '#/') + `<main class="wrap">
     ${sent ? `<div class="card" style="margin-bottom:14px;background:var(--okbg);border-color:transparent">Dieser Einkaufszettel ist schon abgeschickt${list.assignee ? ` – ${esc(name(list.assignee))} kümmert sich darum` : ''}. Sie können trotzdem noch etwas ergänzen.</div>` : ''}
     <div class="shop"><section>
@@ -397,7 +397,7 @@ async function renderShop() {
     </aside></div></main>
     <div class="bar shopbar"><b class="grow">${count} ${count === 1 ? 'Artikel' : 'Artikel'}</b><a class="btn sec" href="#basket">Zettel ansehen</a></div>`;
   bindHeader();
-
+ 
   const sq = $('#sq');
   sq.oninput = () => { shopSearch = sq.value; clearTimeout(sq._t); sq._t = setTimeout(() => { route(true).then(() => { const n = $('#sq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 350); };
   app().onclick = async e => {
@@ -468,7 +468,7 @@ function sendListDialog(list) {
     } catch (err) { fail(err); }
   });
 }
-
+ 
 /* ---------- Neue Anfrage (Fahrdienst, Technik, …) ---------- */
 async function renderNew(type) {
   if (!TYPES[type] || type === 'einkauf') { location.hash = '#/'; return; }
@@ -503,7 +503,7 @@ async function renderNew(type) {
     catch (err) { fail(err); f.querySelector('button.btn').disabled = false; }
   };
 }
-
+ 
 /* ---------- Eine Anfrage im Detail ---------- */
 async function renderRequest(id) {
   const r = await q(sb.from('requests').select('*').eq('id', id).maybeSingle());
@@ -518,7 +518,7 @@ async function renderRequest(id) {
   const [st, cls] = STATUS[r.status];
   const bought = items.filter(i => i.bought).length;
   const back = isParent() ? '#/' : mine ? '#/meine' : '#/';
-
+ 
   app().innerHTML = header(TYPES[r.type][0], back) + `<main class="wrap" style="max-width:820px"><div class="stack">
     <div class="card stack">
       <div class="row"><span class="pill ${cls}">${st}</span>${!isParent() ? `<span class="pill gold">${r.points} Punkte</span>` : ''}${r.needs_license ? '<span class="pill">Führerschein nötig</span>' : ''}${r.store ? `<span class="pill">${esc(STORES[r.store] || r.store)}</span>` : ''}</div>
@@ -547,7 +547,7 @@ async function renderRequest(id) {
       ${isParent() && r.status === 'erledigt' ? `<button class="btn sec" data-thanks>${IC.heart} Danke sagen</button>` : ''}
     </div></div></main>`;
   bindHeader();
-
+ 
   $('#cf').onsubmit = async e => {
     e.preventDefault();
     const v = $('#ct').value.trim(); if (!v) return;
@@ -590,7 +590,7 @@ async function renderRequest(id) {
     } catch (err) { fail(err); }
   };
 }
-
+ 
 /* ---------- Helfer ---------- */
 async function renderHelper(tab) {
   const rows = await q(sb.from('requests').select('*').in('status', ['offen', 'uebernommen']).order('created_at', { ascending: true }));
@@ -614,7 +614,7 @@ async function renderHelper(tab) {
   </main>` + tabs(tab, { offen: open.length, meine: mine.length });
   bindHeader();
 }
-
+ 
 /* Rangliste und Punkte */
 function level(p) {
   const lv = [[0, 'Lehrling'], [100, 'Page'], [250, 'Kammerdiener'], [500, 'Hausmeister'], [1000, 'Oberbutler'], [2000, 'Legende']];
@@ -642,7 +642,7 @@ async function renderRanking() {
   </div></main>` + tabs('rangliste');
   bindHeader();
 }
-
+ 
 /* ---------- Profil, Push, Gerät ---------- */
 async function renderProfile() {
   const pushState = await pushStatus();
@@ -676,10 +676,12 @@ async function renderProfile() {
     } catch (err) { fail(err); }
   };
 }
-
+ 
+let vapidCache = '';
 async function vapidKey() {
   const row = await q(sb.from('settings').select('value').eq('key', 'vapid_public_key').maybeSingle());
-  return row?.value || '';
+  vapidCache = row?.value || '';
+  return vapidCache;
 }
 async function pushStatus() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
@@ -697,9 +699,10 @@ function b64ToBytes(s) {
   return Uint8Array.from(b, c => c.charCodeAt(0));
 }
 async function subscribePush() {
-  const key = await vapidKey();
+  // iPhone/iPad: Die Erlaubnis-Frage muss sofort beim Tippen kommen, noch vor jeder Netzwerkanfrage.
   const perm = await Notification.requestPermission();
-  if (perm !== 'granted') throw new Error('Benachrichtigungen wurden nicht erlaubt.');
+  if (perm !== 'granted') throw new Error('Benachrichtigungen wurden nicht erlaubt. Bitte in den Einstellungen des Geräts erlauben.');
+  const key = vapidCache || await vapidKey();
   const reg = await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
@@ -715,7 +718,7 @@ async function unsubscribePush() {
   // nur ganz abmelden, wenn sonst niemand auf diesem Gerät das Abo nutzt
   if (accounts().length <= 1) await sub.unsubscribe();
 }
-
+ 
 /* ---------- Verwalten (Admin) ---------- */
 async function renderAdmin(section) {
   if (!isAdmin()) { location.hash = '#/'; return; }
@@ -731,7 +734,7 @@ async function renderAdmin(section) {
   </div></main>` + tabs('admin');
   bindHeader();
 }
-
+ 
 async function groups() {
   if (!cache.groups) cache.groups = await q(sb.from('groups').select('*').order('kind').order('name'));
   return cache.groups;
@@ -799,7 +802,7 @@ function userDialog(p, gs, mineG) {
     } catch (err) { fail(err); }
   });
 }
-
+ 
 let prodFilter = '';
 async function adminProducts() {
   cache.products = null; await products();
@@ -870,14 +873,14 @@ async function offSearch(term) {
     thumb: p.image_front_small_url || p.image_front_url, img: p.image_front_url
   }));
 }
-
+ 
 async function adminRequests() {
   const rows = await q(sb.from('requests').select('*').neq('status', 'entwurf').order('created_at', { ascending: false }).limit(100));
   app().innerHTML = header('Alle Aufgaben', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="list">
     ${rows.length ? rows.map(r => reqCard(r, { from: true })).join('') : '<div class="card empty">Noch keine Aufgaben.</div>'}</div></main>` + tabs('admin');
   bindHeader();
 }
-
+ 
 async function adminPush() {
   const key = await vapidKey();
   app().innerHTML = header('Benachrichtigungen', '#/admin') + `<main class="wrap" style="max-width:760px"><div class="stack">
@@ -904,10 +907,11 @@ async function adminPush() {
     } catch (err) { fail(err); }
   };
 }
-
+ 
 /* ---------- Start ---------- */
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('Service Worker:', e));
   navigator.serviceWorker.addEventListener('message', e => { if (e.data?.url) location.hash = e.data.url.replace(/^\.\//, '').replace(/^#?/, '#').replace(/^##/, '#'); });
 }
 route();
+ 
