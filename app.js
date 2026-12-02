@@ -1,6 +1,6 @@
 /* Butler – die App. Ohne Baukasten, läuft direkt im Browser. */
 'use strict';
- 
+
 /* ---------- Grundlagen ---------- */
 const CFG = window.BUTLER_CONFIG || {};
 const $ = (s, el = document) => el.querySelector(s);
@@ -8,7 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active';
 const DOMAIN = '@butler.app';
- 
+
 const TYPES = {
   einkauf: ['Einkaufen', 'Mit Bildern wie im Laden'],
   fahrt: ['Fahrdienst', 'Arzt, Friseur, Besuch'],
@@ -16,7 +16,16 @@ const TYPES = {
   technik: ['Technik-Problem', 'Handy, iPad, Fernseher'],
   defekt: ['Etwas ist kaputt', 'Wasserhahn, Heizung, Lampe'],
   besuch: ['Zum Besprechen kommen', 'Briefe, Versicherung, Pläne'],
-  sonst: ['Etwas anderes', 'Alles, was sonst anliegt']
+  sonst: ['Etwas anderes', 'Alles, was sonst anliegt'],
+  notfall: ['Notfall', 'Sofort Hilfe']
+};
+const APPT_KINDS = ['Hausarzt', 'Zahnarzt', 'Augenarzt', 'Facharzt', 'Physiotherapie', 'Fußpflege', 'Friseur', 'Krankenhaus'];
+const TZ = 'Europe/Berlin';
+const dayKey = d => new Date(d).toLocaleDateString('sv-SE', { timeZone: TZ });
+const todayKey = () => dayKey(Date.now());
+const fmtDay = d => {
+  const k = dayKey(d), t = todayKey(), m = dayKey(Date.now() + 864e5);
+  return k === t ? 'Heute' : k === m ? 'Morgen' : new Date(d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
 };
 const SUB = {
   arzt: ['Rezept in der Praxis abholen', 'Medikamente aus der Apotheke holen', 'Überweisung abholen', 'Arzttermin vereinbaren', 'Befund oder Brief abholen', 'Zum Termin begleiten'],
@@ -28,7 +37,7 @@ const CATS = [['obst', 'Obst und Gemüse'], ['kuehl', 'Kühlregal'], ['fleisch',
 const DUE = { heute: 'Heute', woche: 'Diese Woche', irgendwann: 'Irgendwann', datum: 'Bis zum …' };
 const STATUS = { entwurf: ['Entwurf', ''], offen: ['Wartet auf Helfer', 'warn'], uebernommen: ['In Arbeit', ''], erledigt: ['Erledigt', 'ok'], storniert: ['Zurückgezogen', 'red'] };
 const STORES = { aldi: 'Aldi', ecenter: 'E-Center', egal: 'Egal' };
- 
+
 /* ---------- Konten auf diesem Gerät ----------
    Jede angemeldete Person hat ihren eigenen Supabase-Zugang. So können Oma und Opa
    auf dem iPad zwischen sich wechseln, ohne jedes Mal ein Passwort einzutippen. */
@@ -49,7 +58,7 @@ const accounts = () => store.get(ACC_KEY, []);
 let sb = null;      // aktiver Zugang
 let me = null;      // aktives Profil
 const cache = { products: null, people: null, groups: null };
- 
+
 /* ---------- Kleine Helfer ---------- */
 function toast(msg, err) {
   document.querySelectorAll('.toast').forEach(t => t.remove());
@@ -127,7 +136,7 @@ function greeting() {
 const name = id => cache.people?.[id]?.display_name || 'Jemand';
 const isParent = () => me?.role === 'eltern';
 const isAdmin = () => me?.role === 'admin';
- 
+
 /* ---------- Produkte ---------- */
 async function products() {
   if (!cache.products) {
@@ -146,7 +155,7 @@ function art(p, cls = 'art') {
 function itemProduct(it) {
   return it.product_id ? cache.products?.[it.product_id] : { name: it.custom_name, shape: 'custom', color: '#8593A3', color2: '#8593A3', label: '' };
 }
- 
+
 async function people() {
   if (!cache.people) {
     const rows = await q(sb.from('profiles').select('*'));
@@ -154,7 +163,7 @@ async function people() {
   }
   return cache.people;
 }
- 
+
 /* ---------- Anmeldung ---------- */
 async function activate(username) {
   sb = client(username);
@@ -195,7 +204,7 @@ async function logout() {
   location.hash = '#/';
   route();
 }
- 
+
 /* ---------- Live-Aktualisierung ---------- */
 let channel = null, refreshTimer = null;
 function listen() {
@@ -204,6 +213,8 @@ function listen() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'requests' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'med_log' }, softRefresh)
     .subscribe();
 }
 function softRefresh() {
@@ -215,7 +226,7 @@ function softRefresh() {
     route(true);
   }, 600);
 }
- 
+
 /* ---------- Kopf und Navigation ---------- */
 function header(title, back) {
   const switchBtn = isParent() && accounts().length > 1
@@ -235,14 +246,14 @@ function tabs(cur, counts = {}) {
   if (isAdmin()) t.splice(3, 0, ['admin', 'Verwalten', '#/admin']);
   return `<nav class="tabs">${t.map(([k, l, h]) => `<a href="${h}" ${k === cur ? 'aria-current="page"' : ''}>${TAB_ICONS[k]}<span>${l}${counts[k] ? `<span class="n">${counts[k]}</span>` : ''}</span></a>`).join('')}</nav>`;
 }
- 
+
 /* ---------- Router ---------- */
 async function route(soft) {
   const scrollY = window.scrollY;
   if (!CFG.url || !CFG.anonKey) return renderNoConfig();
   const h = location.hash.replace(/^#\/?/, '');
   const [page, arg] = h.split('/');
- 
+
   if (!me) {
     const list = accounts();
     const active = store.get(ACTIVE_KEY);
@@ -262,20 +273,23 @@ async function route(soft) {
     else if (page === 'rangliste') await renderRanking();
     else if (page === 'admin') await renderAdmin(arg);
     else if (page === 'anfragen') await renderParentHome(true);
+    else if (page === 'notfall') await renderEmergency(+arg);
+    else if (page === 'termine') await renderAppointments();
+    else if (page === 'termin') await renderNewAppointment();
     else if (isParent()) await renderParentHome();
     else await renderHelper('offen');
   } catch (e) { fail(e); }
   if (soft) window.scrollTo(0, scrollY); else window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', () => route());
- 
+
 /* ---------- Ohne Einstellungen ---------- */
 function renderNoConfig() {
   app().innerHTML = `<div class="wrap center card stack"><span class="fig" style="width:90px;display:block">${BUTLER}</span>
     <h1>Fast geschafft</h1><p>In der Datei <b>config.js</b> fehlen noch die Supabase-Adresse und der öffentliche Schlüssel.
     Bitte nach der Anleitung (Schritt 4) eintragen.</p></div>`;
 }
- 
+
 /* ---------- Anmelden ---------- */
 function renderLogin(more) {
   app().innerHTML = `<main class="wrap"><div class="center stack">
@@ -297,7 +311,7 @@ function renderLogin(more) {
     b.disabled = false;
   };
 }
- 
+
 /* „Mit wem habe ich die Ehre?“ – für das gemeinsame iPad */
 async function renderWho() {
   const list = accounts();
@@ -319,7 +333,7 @@ async function renderWho() {
     if (await activate(b.dataset.u)) { location.hash = '#/'; route(); }
   };
 }
- 
+
 /* ---------- Startseite Oma und Opa ---------- */
 async function myRequests(all) {
   let qq = sb.from('requests').select('*').neq('status', 'entwurf').order('created_at', { ascending: false });
@@ -332,7 +346,7 @@ async function myRequests(all) {
 function reqCard(r, opts = {}) {
   const [st, cls] = STATUS[r.status];
   const who = r.assignee ? (isParent() ? `${esc(name(r.assignee))} kümmert sich darum` : `bei ${esc(name(r.assignee))}`) : '';
-  return `<a class="card req" href="#/aufgabe/${r.id}" style="color:inherit;text-decoration:none">
+  return `<a class="card req ${r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status) ? 'alarm' : ''}" href="${r.type === 'notfall' && isParent() ? '#/notfall/' : '#/aufgabe/'}${r.id}" style="color:inherit;text-decoration:none">
     <span class="ic">${IC[r.type] || IC.sonst}</span>
     <div class="grow"><h3>${esc(r.title)}</h3>
       <div class="meta">${opts.from ? `von ${esc(name(r.created_by))} · ` : ''}${esc(dueText(r))}${r.status === 'offen' && !isParent() ? ` · ${ago(r.sent_at || r.created_at)}` : ''}</div>
@@ -343,25 +357,39 @@ function reqCard(r, opts = {}) {
     </div></a>`;
 }
 async function renderParentHome(all) {
-  const reqs = await myRequests(all);
+  const [reqs, meds, appts] = await Promise.all([myRequests(all), todaysMeds(me.id), upcomingAppointments(3)]);
   const firstName = me.display_name;
+  const sos = reqs.find(r => r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status));
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig">${BUTLER}</span><div><h1>${greeting()}, ${esc(firstName)}.</h1><p class="muted">Womit darf ich Ihnen helfen?</p></div></div>
+    ${sos ? `<a class="sos" href="#/notfall/${sos.id}">${IC.notfall}<span><b>Notfall gemeldet</b><small>${sos.assignee ? esc(name(sos.assignee)) + ' kommt' : 'Ihre Familie ist alarmiert'}</small></span></a>`
+      : `<button class="sos" data-act="sos">${IC.notfall}<span><b>Notfall</b><small>Sofort die Familie rufen</small></span></button>`}
+    ${medCard(meds)}
     <div class="tiles">
-      ${Object.entries(TYPES).map(([k, [t, s]]) => `<a class="tile ${k === 'einkauf' ? 'main' : ''}" href="${k === 'einkauf' ? '#/einkauf' : '#/neu/' + k}">
+      ${Object.entries(TYPES).filter(([k]) => k !== 'notfall').map(([k, [t, s]]) => `<a class="tile ${k === 'einkauf' ? 'main' : ''}" href="${k === 'einkauf' ? '#/einkauf' : '#/neu/' + k}">
         <span class="ic">${IC[k]}</span><b>${t}</b><span>${s}</span></a>`).join('')}
+      <a class="tile" href="#/termine"><span class="ic">${IC.cal}</span><b>Termine</b><span>Arzt, Friseur, mit Abfahrtszeit</span></a>
     </div>
+    ${appts.length ? `<div class="row between" style="margin:28px 0 12px"><h2>Nächste Termine</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
+      <div class="list">${appts.map(apptCard).join('')}</div>` : ''}
     <div class="row between" style="margin:28px 0 12px"><h2>${all ? 'Alle Ihre Anfragen' : 'Ihre offenen Anfragen'}</h2>
       <a class="btn ghost small" href="${all ? '#/' : '#/anfragen'}">${all ? 'Nur offene' : 'Alle zeigen'}</a></div>
     <div class="list">${reqs.length ? reqs.map(r => reqCard(r)).join('') : `<div class="card empty">Im Moment ist nichts offen.</div>`}</div>
   </main>`;
   bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.act === 'sos') return sosDialog();
+      if (b.dataset.med) return toggleMed(b);
+    } catch (err) { fail(err); }
+  };
 }
 function bindHeader() {
   const s = $('[data-act=switch]');
   if (s) s.onclick = () => { location.hash = '#/wer'; };
 }
- 
+
 /* ---------- Laden: Einkaufen mit Bildern ---------- */
 let shopCat = 'obst', shopSearch = '';
 async function renderShop() {
@@ -376,7 +404,7 @@ async function renderShop() {
   const shown = Object.values(P).filter(p => p.active && (term ? p.name.toLowerCase().includes(term) : shopCat === 'oft' ? frequent.includes(p.id) : p.category === shopCat));
   const count = items.reduce((s, i) => s + i.qty, 0);
   const sent = list.status !== 'entwurf';
- 
+
   app().innerHTML = header('Einkaufen', '#/') + `<main class="wrap">
     ${sent ? `<div class="card" style="margin-bottom:14px;background:var(--okbg);border-color:transparent">Dieser Einkaufszettel ist schon abgeschickt${list.assignee ? ` – ${esc(name(list.assignee))} kümmert sich darum` : ''}. Sie können trotzdem noch etwas ergänzen.</div>` : ''}
     <div class="shop"><section>
@@ -397,7 +425,7 @@ async function renderShop() {
     </aside></div></main>
     <div class="bar shopbar"><b class="grow">${count} ${count === 1 ? 'Artikel' : 'Artikel'}</b><a class="btn sec" href="#basket">Zettel ansehen</a></div>`;
   bindHeader();
- 
+
   const sq = $('#sq');
   sq.oninput = () => { shopSearch = sq.value; clearTimeout(sq._t); sq._t = setTimeout(() => { route(true).then(() => { const n = $('#sq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 350); };
   app().onclick = async e => {
@@ -468,10 +496,10 @@ function sendListDialog(list) {
     } catch (err) { fail(err); }
   });
 }
- 
+
 /* ---------- Neue Anfrage (Fahrdienst, Technik, …) ---------- */
 async function renderNew(type) {
-  if (!TYPES[type] || type === 'einkauf') { location.hash = '#/'; return; }
+  if (!TYPES[type] || type === 'einkauf' || type === 'notfall') { location.hash = '#/'; return; }
   const [title, sub] = TYPES[type];
   app().innerHTML = header(title, '#/') + `<main class="wrap" style="max-width:720px"><form class="card" id="nf">
     <div class="row"><span class="tile" style="min-height:0;padding:0;border:0;box-shadow:none"><span class="ic">${IC[type]}</span></span><div><h1>${title}</h1><p class="muted">${sub}</p></div></div>
@@ -503,7 +531,7 @@ async function renderNew(type) {
     catch (err) { fail(err); f.querySelector('button.btn').disabled = false; }
   };
 }
- 
+
 /* ---------- Eine Anfrage im Detail ---------- */
 async function renderRequest(id) {
   const r = await q(sb.from('requests').select('*').eq('id', id).maybeSingle());
@@ -518,13 +546,14 @@ async function renderRequest(id) {
   const [st, cls] = STATUS[r.status];
   const bought = items.filter(i => i.bought).length;
   const back = isParent() ? '#/' : mine ? '#/meine' : '#/';
- 
+
   app().innerHTML = header(TYPES[r.type][0], back) + `<main class="wrap" style="max-width:820px"><div class="stack">
     <div class="card stack">
       <div class="row"><span class="pill ${cls}">${st}</span>${!isParent() ? `<span class="pill gold">${r.points} Punkte</span>` : ''}${r.needs_license ? '<span class="pill">Führerschein nötig</span>' : ''}${r.store ? `<span class="pill">${esc(STORES[r.store] || r.store)}</span>` : ''}</div>
       <h1>${esc(r.title)}</h1>
       <p class="muted">Von ${esc(name(r.created_by))} · ${esc(dueText(r))}${r.assignee ? ` · ${isParent() ? esc(name(r.assignee)) + ' kümmert sich darum' : 'übernommen von ' + esc(name(r.assignee))}` : ''}</p>
       ${r.note ? `<p style="white-space:pre-wrap">${esc(r.note)}</p>` : ''}
+      ${!isParent() && cache.people[r.created_by]?.phone ? `<a class="btn sec" href="tel:${esc(cache.people[r.created_by].phone.replace(/[^0-9+]/g, ''))}">${IC.phone} ${esc(name(r.created_by))} anrufen</a>` : ''}
       <div class="row">
         ${!isParent() && r.status === 'offen' ? `<button class="btn ok" data-act="take">Ich übernehme das</button>` : ''}
         ${(mine || isAdmin()) && r.status === 'uebernommen' ? `<button class="btn ok" data-act="done">${IC.tick} Erledigt</button><button class="btn warn" data-act="giveback">Abgeben</button>` : ''}
@@ -547,7 +576,7 @@ async function renderRequest(id) {
       ${isParent() && r.status === 'erledigt' ? `<button class="btn sec" data-thanks>${IC.heart} Danke sagen</button>` : ''}
     </div></div></main>`;
   bindHeader();
- 
+
   $('#cf').onsubmit = async e => {
     e.preventDefault();
     const v = $('#ct').value.trim(); if (!v) return;
@@ -590,13 +619,15 @@ async function renderRequest(id) {
     } catch (err) { fail(err); }
   };
 }
- 
+
 /* ---------- Helfer ---------- */
 async function renderHelper(tab) {
   const rows = await q(sb.from('requests').select('*').in('status', ['offen', 'uebernommen']).order('created_at', { ascending: true }));
-  const open = rows.filter(r => r.status === 'offen');
-  const mine = rows.filter(r => r.status === 'uebernommen' && r.assignee === me.id);
+  const urgent = r => (r.type === 'notfall' ? 0 : 1);
+  const open = rows.filter(r => r.status === 'offen').sort((a, b) => urgent(a) - urgent(b));
+  const mine = rows.filter(r => r.status === 'uebernommen' && r.assignee === me.id).sort((a, b) => urgent(a) - urgent(b));
   const list = tab === 'meine' ? mine : open;
+  const appts = tab === 'offen' ? await upcomingAppointments(5, 7) : [];
   const shopIds = list.filter(r => r.type === 'einkauf').map(r => r.id);
   const items = shopIds.length ? await q(sb.from('shopping_items').select('*').in('request_id', shopIds)) : [];
   const thumbs = r => {
@@ -611,10 +642,12 @@ async function renderHelper(tab) {
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
     <div class="list">${list.length ? list.map(r => reqCard(r, { from: true, thumbs: thumbs(r) })).join('') :
       `<div class="card empty"><span class="fig">${BUTLER}</span>${tab === 'meine' ? 'Du hast gerade nichts übernommen. Schau unter „Offen“.' : 'Alles erledigt. Danke!'}</div>`}</div>
+    ${tab === 'offen' ? `<div class="row between" style="margin:28px 0 12px"><h2>Termine diese Woche</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
+      <div class="list">${appts.length ? appts.map(apptCard).join('') : '<div class="card empty">Keine Termine in den nächsten 7 Tagen.</div>'}</div>` : ''}
   </main>` + tabs(tab, { offen: open.length, meine: mine.length });
   bindHeader();
 }
- 
+
 /* Rangliste und Punkte */
 function level(p) {
   const lv = [[0, 'Lehrling'], [100, 'Page'], [250, 'Kammerdiener'], [500, 'Hausmeister'], [1000, 'Oberbutler'], [2000, 'Legende']];
@@ -642,7 +675,7 @@ async function renderRanking() {
   </div></main>` + tabs('rangliste');
   bindHeader();
 }
- 
+
 /* ---------- Profil, Push, Gerät ---------- */
 async function renderProfile() {
   const pushState = await pushStatus();
@@ -660,7 +693,7 @@ async function renderProfile() {
       <p class="muted">Angemeldet: ${accounts().map(a => esc(a.username)).join(', ')}</p>
       <div class="row"><a class="btn sec" href="#/login/weitere">Weitere Person anmelden</a>${accounts().length > 1 ? `<a class="btn sec" href="#/wer">Person wechseln</a>` : ''}
       <button class="btn ghost" data-act="logout">${esc(me.display_name)} abmelden</button></div></div>
-    <p class="muted" style="text-align:center">Butler · Version 1</p>
+    <p class="muted" style="text-align:center">Butler · Version 2</p>
   </div></main>` + (isParent() ? '' : tabs('profil'));
   bindHeader();
   app().onclick = async e => {
@@ -676,7 +709,7 @@ async function renderProfile() {
     } catch (err) { fail(err); }
   };
 }
- 
+
 let vapidCache = '';
 async function vapidKey() {
   const row = await q(sb.from('settings').select('value').eq('key', 'vapid_public_key').maybeSingle());
@@ -718,7 +751,7 @@ async function unsubscribePush() {
   // nur ganz abmelden, wenn sonst niemand auf diesem Gerät das Abo nutzt
   if (accounts().length <= 1) await sub.unsubscribe();
 }
- 
+
 /* ---------- Verwalten (Admin) ---------- */
 async function renderAdmin(section) {
   if (!isAdmin()) { location.hash = '#/'; return; }
@@ -726,15 +759,18 @@ async function renderAdmin(section) {
   if (section === 'produkte') return adminProducts();
   if (section === 'push') return adminPush();
   if (section === 'aufgaben') return adminRequests();
+  if (section === 'medikamente') return adminMeds();
   app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:760px"><div class="tiles">
     <a class="tile" href="#/admin/benutzer"><span class="ic">${IC.besuch}</span><b>Benutzer und Familien</b><span>Anlegen, Passwort, Führerschein, Gruppen</span></a>
     <a class="tile" href="#/admin/produkte"><span class="ic">${IC.einkauf}</span><b>Produkte und Fotos</b><span>Fotos aus Open Food Facts, neue Produkte</span></a>
     <a class="tile" href="#/admin/aufgaben"><span class="ic">${IC.doc}</span><b>Alle Aufgaben</b><span>Auch erledigte und zurückgezogene</span></a>
+    <a class="tile" href="#/admin/medikamente"><span class="ic">${IC.pill}</span><b>Medikamente</b><span>Uhrzeiten für Oma und Opa, heute genommen?</span></a>
+    <a class="tile" href="#/termine"><span class="ic">${IC.cal}</span><b>Termine</b><span>Arzttermine eintragen, Fahrdienst</span></a>
     <a class="tile" href="#/admin/push"><span class="ic">${IC.bell}</span><b>Benachrichtigungen</b><span>Einmalig einrichten</span></a>
   </div></main>` + tabs('admin');
   bindHeader();
 }
- 
+
 async function groups() {
   if (!cache.groups) cache.groups = await q(sb.from('groups').select('*').order('kind').order('name'));
   return cache.groups;
@@ -774,6 +810,7 @@ function userDialog(p, gs, mineG) {
     ${isNew ? `<label class="f" for="uu">Benutzername (zum Anmelden)</label><input class="in-f" id="uu" required pattern="[a-zA-Z0-9._\\-]{2,30}" autocapitalize="none" placeholder="z. B. lena">
     <label class="f" for="up">Passwort (mindestens 6 Zeichen)</label><input class="in-f" id="up" required minlength="6" autocomplete="new-password">` : ''}
     <label class="f">Rolle</label><div class="chips" data-group="role">${[['helfer', 'Helfer'], ['eltern', 'Oma/Opa'], ['admin', 'Admin']].map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${(p?.role || 'helfer') === k}">${l}</button>`).join('')}</div>
+    ${!isNew ? `<label class="f" for="uph">Telefon (für Notfälle, freiwillig)</label><input class="in-f" id="uph" type="tel" maxlength="30" value="${esc(p.phone || '')}" placeholder="z. B. 0171 1234567">` : ''}
     <label class="check"><input type="checkbox" id="ul" ${p?.has_license ? 'checked' : ''}> Hat Führerschein (darf Fahrdienste übernehmen)</label>
     ${!isNew ? `<label class="check"><input type="checkbox" id="ua" ${p.active ? 'checked' : ''}> Aktiv (darf sich anmelden)</label>` : ''}
     <label class="f">Familien und Gruppen</label>${gs.map(g => `<label class="check"><input type="checkbox" name="g" value="${g.id}" ${mineG.includes(g.id) ? 'checked' : ''}> ${esc(g.name)} <small class="muted">${g.kind === 'familie' ? 'Familie' : 'Gruppe'}</small></label>`).join('')}
@@ -797,12 +834,16 @@ function userDialog(p, gs, mineG) {
     const role = chipVal(d, 'role');
     try {
       if (isNew) await rpc('admin_create_user', { p_username: d.querySelector('#uu').value.trim(), p_password: d.querySelector('#up').value, p_display_name: d.querySelector('#un').value.trim(), p_role: role, p_has_license: d.querySelector('#ul').checked, p_groups: gIds });
-      else await rpc('admin_update_user', { p_id: p.id, p_display_name: d.querySelector('#un').value.trim(), p_role: role, p_has_license: d.querySelector('#ul').checked, p_active: d.querySelector('#ua').checked, p_groups: gIds });
+      else {
+        await rpc('admin_update_user', { p_id: p.id, p_display_name: d.querySelector('#un').value.trim(), p_role: role, p_has_license: d.querySelector('#ul').checked, p_active: d.querySelector('#ua').checked, p_groups: gIds });
+        const ph = d.querySelector('#uph').value.trim() || null;
+        if (ph !== (p.phone || null)) await q(sb.from('profiles').update({ phone: ph }).eq('id', p.id));
+      }
       d.close(); toast('Gespeichert.'); cache.people = null; route(true);
     } catch (err) { fail(err); }
   });
 }
- 
+
 let prodFilter = '';
 async function adminProducts() {
   cache.products = null; await products();
@@ -873,14 +914,14 @@ async function offSearch(term) {
     thumb: p.image_front_small_url || p.image_front_url, img: p.image_front_url
   }));
 }
- 
+
 async function adminRequests() {
   const rows = await q(sb.from('requests').select('*').neq('status', 'entwurf').order('created_at', { ascending: false }).limit(100));
   app().innerHTML = header('Alle Aufgaben', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="list">
     ${rows.length ? rows.map(r => reqCard(r, { from: true })).join('') : '<div class="card empty">Noch keine Aufgaben.</div>'}</div></main>` + tabs('admin');
   bindHeader();
 }
- 
+
 async function adminPush() {
   const key = await vapidKey();
   app().innerHTML = header('Benachrichtigungen', '#/admin') + `<main class="wrap" style="max-width:760px"><div class="stack">
@@ -907,11 +948,222 @@ async function adminPush() {
     } catch (err) { fail(err); }
   };
 }
- 
+
+/* ---------- Notfall ---------- */
+IC.cal = I('<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>');
+IC.pill = I('<rect x="2.8" y="8.2" width="18.4" height="7.6" rx="3.8" transform="rotate(-35 12 12)"/><path d="M9.6 8.6l4.8 6.8"/>');
+async function sosDialog() {
+  const ok = await ask('Hilfe rufen?', 'Alle Helfer bekommen sofort eine Nachricht aufs Handy.', 'Ja, Hilfe rufen', 'Nein, aus Versehen', true);
+  if (!ok) return;
+  const r = await rpc('emergency', { p_note: '' });
+  location.hash = '#/notfall/' + r.id;
+}
+async function renderEmergency(id) {
+  const r = id ? await q(sb.from('requests').select('*').eq('id', id).maybeSingle()) : null;
+  if (!r || r.type !== 'notfall') { location.hash = '#/'; return; }
+  const active = ['offen', 'uebernommen'].includes(r.status);
+  const comments = await q(sb.from('comments').select('*').eq('request_id', id).order('created_at'));
+  app().innerHTML = header('Notfall', '#/') + `<main class="wrap" style="max-width:720px"><div class="stack">
+    <div class="card sosbox ${r.assignee ? 'ok' : ''}">
+      <span class="big-ic">${r.assignee ? IC.tick : IC.bell}</span>
+      <h1>${r.status === 'erledigt' ? 'Erledigt' : r.status === 'storniert' ? 'Abgebrochen' : r.assignee ? esc(name(r.assignee)) + ' kümmert sich' : 'Ihre Familie ist alarmiert'}</h1>
+      <p>${!active ? '' : r.assignee ? 'Bleiben Sie ruhig, es ist jemand unterwegs oder ruft Sie an.' : 'Alle Helfer haben eine Nachricht bekommen. Bis sich jemand meldet, erinnert der Butler alle fünf Minuten erneut.'}</p>
+    </div>
+    ${comments.length ? `<div class="card stack"><h2>Nachrichten</h2>${comments.map(c => `<div class="cm"><small>${esc(name(c.author))} · ${ago(c.created_at)}</small><div style="white-space:pre-wrap">${esc(c.body)}</div></div>`).join('')}</div>` : ''}
+    <a class="btn red wide call112" href="tel:112">${IC.phone} Notruf 112 anrufen</a>
+    <p class="muted" style="text-align:center">Bei Lebensgefahr, Sturz mit Verletzung oder starken Schmerzen bitte immer zuerst die 112 anrufen. Der Butler ersetzt keinen Hausnotruf.</p>
+    ${active ? `<form id="sf" class="row"><input class="in-f grow" id="st" maxlength="500" placeholder="Was ist passiert? (freiwillig)" aria-label="Nachricht"><button class="btn">Senden</button></form>
+      <button class="btn ghost wide" data-act="stop">Entwarnung: Ich brauche keine Hilfe mehr</button>` : `<a class="btn sec wide" href="#/">Zur Startseite</a>`}
+  </div></main>`;
+  bindHeader();
+  const f = $('#sf');
+  if (f) f.onsubmit = async e => {
+    e.preventDefault();
+    const v = $('#st').value.trim(); if (!v) return;
+    try { await q(sb.from('comments').insert({ request_id: id, body: v })); route(true); } catch (err) { fail(err); }
+  };
+  app().onclick = async e => {
+    const b = e.target.closest('[data-act=stop]'); if (!b) return;
+    if (!(await ask('Entwarnung geben?', 'Ihre Helfer bekommen Bescheid, dass alles in Ordnung ist.', 'Ja, alles gut', 'Zurück'))) return;
+    try {
+      await q(sb.from('comments').insert({ request_id: id, body: 'Entwarnung: Alles in Ordnung.' }));
+      if (r.status === 'offen' || r.created_by === me.id || isParent()) await rpc('cancel_request', { p_id: id });
+      toast('Entwarnung gegeben.'); location.hash = '#/';
+    } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Medikamente ---------- */
+async function todaysMeds(pid) {
+  const meds = await q(sb.from('medications').select('*').eq('profile_id', pid).eq('active', true));
+  if (!meds.length) return [];
+  const log = await q(sb.from('med_log').select('*').in('medication_id', meds.map(m => m.id)).eq('day', todayKey()));
+  const now = new Date().toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+  return meds.flatMap(m => m.times.map(t => {
+    const l = log.find(x => x.medication_id === m.id && x.slot === t);
+    return { ...m, slot: t, taken: !!l?.taken_at, takenBy: l?.taken_by, late: !l?.taken_at && t <= now };
+  })).sort((a, b) => a.slot.localeCompare(b.slot) || a.name.localeCompare(b.name));
+}
+function medCard(meds) {
+  if (!meds.length) return '';
+  const done = meds.filter(m => m.taken).length;
+  return `<div class="card medcard"><div class="row between"><h2>${IC.pill} Ihre Medikamente heute</h2><span class="pill ${done === meds.length ? 'ok' : ''}">${done} von ${meds.length}</span></div>
+    <div class="list" style="margin-top:10px">${meds.map(m => `<button class="med ${m.taken ? 'done' : m.late ? 'late' : ''}" data-med="${m.id}" data-slot="${esc(m.slot)}" data-taken="${m.taken}">
+      <span class="t">${esc(m.slot)}</span><span class="grow"><b>${esc(m.name)}</b>${m.dose ? `<br><small>${esc(m.dose)}</small>` : ''}</span>
+      <span class="st">${m.taken ? `${IC.tick} Genommen` : 'Genommen?'}</span></button>`).join('')}</div></div>`;
+}
+async function toggleMed(b) {
+  const taken = b.dataset.taken === 'true';
+  if (taken && !(await ask('Doch nicht genommen?', 'Der Haken wird wieder entfernt.', 'Haken entfernen', 'Zurück'))) return;
+  await rpc('take_med', { p_med: +b.dataset.med, p_slot: b.dataset.slot, p_taken: !taken });
+  if (!taken) toast('Prima, ist notiert.');
+  route(true);
+}
+async function adminMeds() {
+  const parents = Object.values(cache.people).filter(p => p.role === 'eltern' && p.active);
+  const all = await Promise.all(parents.map(p => todaysMeds(p.id)));
+  const meds = await q(sb.from('medications').select('*').order('name'));
+  app().innerHTML = header('Medikamente', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <p class="muted">Zu jeder Uhrzeit kommt eine Erinnerung aufs Gerät. Ist nach einer Stunde nicht „Genommen“ getippt, bekommt der Admin Bescheid.</p>
+    ${parents.length ? parents.map((p, i) => `<div class="card stack"><div class="row between"><h2>${esc(p.display_name)}</h2><button class="btn small" data-new="${p.id}">Medikament hinzufügen</button></div>
+      ${meds.filter(m => m.profile_id === p.id).map(m => `<button class="card req" data-edit="${m.id}" style="text-align:left;width:100%;${m.active ? '' : 'opacity:.5'}">
+        <span class="ic">${IC.pill}</span><div class="grow"><h3>${esc(m.name)}</h3><div class="meta">${esc(m.dose)}${m.dose ? ' · ' : ''}${m.times.map(esc).join(', ')} Uhr${m.active ? '' : ' · pausiert'}</div></div></button>`).join('') || '<p class="muted">Noch keine Medikamente.</p>'}
+      ${all[i].length ? `<h3>Heute</h3><div class="row">${all[i].map(m => `<span class="pill ${m.taken ? 'ok' : m.late ? 'red' : ''}">${esc(m.slot)} ${esc(m.name)}: ${m.taken ? 'genommen' : m.late ? 'fehlt' : 'kommt noch'}</span>`).join('')}</div>` : ''}
+    </div>`).join('') : '<div class="card empty">Noch keine Benutzer mit der Rolle Oma/Opa.</div>'}
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.new) medDialog({ profile_id: b.dataset.new, name: '', dose: '', times: ['08:00'], active: true }, true);
+    if (b.dataset.edit) medDialog(meds.find(m => m.id === +b.dataset.edit), false);
+  };
+}
+function medDialog(m, isNew) {
+  const d = dialog(`<form method="dialog"><div class="db"><h2>${isNew ? 'Neues Medikament' : esc(m.name)}</h2>
+    <p class="muted">Für ${esc(name(m.profile_id))}</p>
+    <label class="f" for="mn">Name</label><input class="in-f" id="mn" required maxlength="80" value="${esc(m.name)}" placeholder="z. B. Ramipril">
+    <label class="f" for="md">Menge (freiwillig)</label><input class="in-f" id="md" maxlength="80" value="${esc(m.dose)}" placeholder="z. B. 1 Tablette zum Frühstück">
+    <label class="f">Uhrzeiten</label><div id="mt" class="stack">${m.times.map(t => `<div class="row"><input class="in-f grow" type="time" value="${esc(t)}" required><button type="button" class="btn ghost small" data-rm>Entfernen</button></div>`).join('')}</div>
+    <button type="button" class="btn sec small" data-addt style="margin-top:10px">Weitere Uhrzeit</button>
+    <label class="check"><input type="checkbox" id="ma" ${m.active ? 'checked' : ''}> Aktiv (Erinnerungen schicken)</label>
+    ${isNew ? '' : `<button type="button" class="btn red small" data-del style="margin-top:12px">Löschen</button>`}
+    </div><div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`);
+  d.addEventListener('click', async e => {
+    if (e.target.closest('[data-addt]')) {
+      d.querySelector('#mt').insertAdjacentHTML('beforeend', `<div class="row"><input class="in-f grow" type="time" value="20:00" required><button type="button" class="btn ghost small" data-rm>Entfernen</button></div>`);
+    }
+    const rm = e.target.closest('[data-rm]');
+    if (rm && d.querySelectorAll('#mt input').length > 1) rm.parentElement.remove();
+    if (e.target.closest('[data-del]')) {
+      if (!(await ask(m.name + ' löschen?', 'Die Erinnerungen hören dann auf.', 'Löschen', 'Abbrechen', true))) return;
+      try { await q(sb.from('medications').delete().eq('id', m.id)); d.close(); toast('Gelöscht.'); route(true); } catch (err) { fail(err); }
+    }
+  });
+  d.querySelector('form').addEventListener('submit', async e => {
+    if (e.submitter?.value !== '1') return;
+    e.preventDefault();
+    const times = [...new Set([...d.querySelectorAll('#mt input')].map(i => i.value.slice(0, 5)).filter(v => /^\d\d:\d\d$/.test(v)))].sort();
+    if (!times.length) return toast('Bitte mindestens eine Uhrzeit angeben.', true);
+    const row = { name: d.querySelector('#mn').value.trim(), dose: d.querySelector('#md').value.trim(), times, active: d.querySelector('#ma').checked };
+    try {
+      if (isNew) await q(sb.from('medications').insert({ ...row, profile_id: m.profile_id }));
+      else await q(sb.from('medications').update(row).eq('id', m.id));
+      d.close(); toast('Gespeichert.'); route(true);
+    } catch (err) { fail(err); }
+  });
+}
+
+/* ---------- Termine ---------- */
+async function upcomingAppointments(limit, days) {
+  let qq = sb.from('appointments').select('*').is('canceled_at', null).gte('starts_at', new Date(Date.now() - 2 * 3600e3).toISOString()).order('starts_at').limit(limit || 100);
+  if (days) qq = qq.lte('starts_at', new Date(Date.now() + days * 864e5).toISOString());
+  const rows = await q(qq);
+  const rIds = rows.map(a => a.request_id).filter(Boolean);
+  const reqs = rIds.length ? await q(sb.from('requests').select('id,status,assignee').in('id', rIds)) : [];
+  rows.forEach(a => a.ride = reqs.find(r => r.id === a.request_id));
+  return rows;
+}
+function apptCard(a) {
+  const ride = a.ride;
+  const rideTxt = !a.request_id ? '' : !ride ? '' : ride.status === 'uebernommen' ? `<span class="pill ok">Fahrt: ${esc(name(ride.assignee))}</span>`
+    : ride.status === 'offen' ? `<span class="pill warn">Fahrer gesucht</span>` : ride.status === 'storniert' ? '<span class="pill red">Fahrt abgesagt</span>' : '';
+  return `<a class="card req" href="#/termine" style="color:inherit;text-decoration:none">
+    <span class="ic">${IC.cal}</span><div class="grow"><h3>${esc(a.title)}</h3>
+    <div class="meta">${esc(fmtDay(a.starts_at))}, ${fmtTime(a.starts_at)} Uhr${a.place ? ' · ' + esc(a.place) : ''}${!isParent() || a.person !== me.id ? ' · ' + esc(name(a.person)) : ''}</div>
+    <div class="row" style="margin-top:6px;gap:8px">${a.depart_at ? `<span class="pill">Abfahrt ${fmtTime(a.depart_at)} Uhr</span>` : ''}${rideTxt}</div></div></a>`;
+}
+async function renderAppointments() {
+  const rows = await upcomingAppointments();
+  const byDay = {};
+  rows.forEach(a => (byDay[dayKey(a.starts_at)] ||= []).push(a));
+  const back = isParent() ? '#/' : isAdmin() ? '#/admin' : '#/';
+  app().innerHTML = header('Termine', back) + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <div class="row between"><h1>Termine</h1><a class="btn" href="#/termin">Neuer Termin</a></div>
+    ${rows.length ? Object.values(byDay).map(list => `<h2 style="margin-top:22px">${esc(fmtDay(list[0].starts_at))}</h2>
+      ${list.map(a => `<div class="card stack">
+        <div class="row between"><h3>${fmtTime(a.starts_at)} Uhr · ${esc(a.title)}</h3>${!isParent() || a.person !== me.id ? `<span class="pill">${esc(name(a.person))}</span>` : ''}</div>
+        ${a.place ? `<p class="muted">${esc(a.place)}</p>` : ''}
+        ${a.note ? `<p style="white-space:pre-wrap">${esc(a.note)}</p>` : ''}
+        <div class="row">${a.depart_at ? `<span class="pill">Abfahrt ${fmtTime(a.depart_at)} Uhr</span>` : ''}
+          ${a.ride ? (a.ride.status === 'uebernommen' ? `<span class="pill ok">Es fährt ${esc(name(a.ride.assignee))}</span>` : a.ride.status === 'offen' ? '<span class="pill warn">Fahrer wird gesucht</span>' : '') : ''}
+          <span class="sp grow"></span>
+          ${a.request_id ? `<a class="btn sec small" href="#/aufgabe/${a.request_id}">Fahrt ansehen</a>` : ''}
+          <button class="btn red small" data-cancel="${a.id}">Absagen</button></div>
+      </div>`).join('')}`).join('') : `<div class="card empty"><span class="fig">${BUTLER}</span>Keine Termine eingetragen.</div>`}
+  </div></main>` + (isParent() ? '' : tabs(isAdmin() ? 'admin' : 'offen'));
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('[data-cancel]'); if (!b) return;
+    const a = rows.find(x => x.id === +b.dataset.cancel);
+    if (!(await ask('Termin absagen?', a.request_id ? 'Die Fahrt wird dann auch abgesagt.' : 'Der Termin wird entfernt.', 'Ja, absagen', 'Nein', true))) return;
+    try { await rpc('cancel_appointment', { p_id: a.id }); toast('Abgesagt.'); route(true); } catch (err) { fail(err); }
+  };
+}
+async function renderNewAppointment() {
+  const parents = Object.values(cache.people).filter(p => p.role === 'eltern' && p.active);
+  const who = isParent() ? me.id : parents[0]?.id || me.id;
+  const choices = isParent() ? parents : [...parents, ...(parents.some(p => p.id === me.id) ? [] : [me])];
+  app().innerHTML = header('Neuer Termin', '#/termine') + `<main class="wrap" style="max-width:720px"><form class="card" id="af">
+    <div class="row"><span class="tile" style="min-height:0;padding:0;border:0;box-shadow:none"><span class="ic">${IC.cal}</span></span><div><h1>Neuer Termin</h1><p class="muted">Arzt, Friseur oder anderes</p></div></div>
+    ${choices.length > 1 ? `<label class="f">Für wen?</label><div class="chips" data-group="who">${choices.map(p => `<button type="button" class="chip" data-v="${p.id}" aria-pressed="${p.id === who}">${esc(p.display_name)}</button>`).join('')}</div>` : ''}
+    <label class="f">Was für ein Termin?</label><div class="chips" data-group="kind">${APPT_KINDS.map(k => `<button type="button" class="chip" data-v="${esc(k)}" aria-pressed="false">${esc(k)}</button>`).join('')}</div>
+    <label class="f" for="at">Genauer (freiwillig)</label><input class="in-f" id="at" maxlength="100" placeholder="z. B. Dr. Müller, Kontrolle">
+    <label class="f" for="ap">Wo?</label><input class="in-f" id="ap" maxlength="140" placeholder="z. B. Hauptstraße 5, Borghorst">
+    <label class="f" for="ad">Wann ist der Termin?</label><div class="row"><input class="in-f grow" type="date" id="ad" required min="${todayKey()}"><input class="in-f" style="width:140px" type="time" id="ah" required value="10:00"></div>
+    <label class="check" style="margin-top:16px"><input type="checkbox" id="ar"> Fahrdienst nötig (jemand soll fahren)</label>
+    <div id="rideBox" style="display:none"><label class="f" for="adep">Abfahrt um</label><input class="in-f" style="width:140px" type="time" id="adep" value="09:30"></div>
+    <label class="f" for="an">Hinweise (freiwillig)</label><textarea class="in-f" id="an" maxlength="1000" placeholder="z. B. Versichertenkarte mitnehmen"></textarea>
+    <button class="btn wide" style="margin-top:20px">Termin speichern</button></form></main>`;
+  bindHeader();
+  const f = $('#af'); bindChips(f);
+  const ar = $('#ar'), ah = $('#ah'), adep = $('#adep');
+  const suggest = () => { const [h, m] = ah.value.split(':').map(Number); if (isNaN(h)) return; const t = h * 60 + m - 30; adep.value = `${String(Math.floor((t + 1440) % 1440 / 60)).padStart(2, '0')}:${String((t + 1440) % 60).padStart(2, '0')}`; };
+  ar.onchange = () => { $('#rideBox').style.display = ar.checked ? '' : 'none'; if (ar.checked) suggest(); };
+  ah.onchange = () => { if (ar.checked) suggest(); };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const kind = chipVal(f, 'kind'), extra = $('#at').value.trim();
+    const title = [kind, extra].filter(Boolean).join(': ');
+    if (!title) return toast('Bitte angeben, was für ein Termin es ist.', true);
+    const start = new Date($('#ad').value + 'T' + ah.value);
+    if (isNaN(start)) return toast('Bitte Datum und Uhrzeit wählen.', true);
+    let depart = null;
+    if (ar.checked) {
+      depart = new Date($('#ad').value + 'T' + adep.value);
+      if (isNaN(depart) || depart > start) return toast('Die Abfahrt muss vor dem Termin liegen.', true);
+    }
+    f.querySelector('button.btn').disabled = true;
+    try {
+      await rpc('create_appointment', { p_person: chipVal(f, 'who') || who, p_title: title.slice(0, 140), p_place: $('#ap').value.trim(), p_starts_at: start.toISOString(), p_depart_at: depart?.toISOString() || null, p_note: $('#an').value, p_needs_ride: ar.checked });
+      toast(ar.checked ? 'Gespeichert. Die Fahrer werden gefragt.' : 'Termin gespeichert.');
+      location.hash = '#/termine';
+    } catch (err) { fail(err); f.querySelector('button.btn').disabled = false; }
+  };
+}
+
 /* ---------- Start ---------- */
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('Service Worker:', e));
   navigator.serviceWorker.addEventListener('message', e => { if (e.data?.url) location.hash = e.data.url.replace(/^\.\//, '').replace(/^#?/, '#').replace(/^##/, '#'); });
 }
 route();
- 

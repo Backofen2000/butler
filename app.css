@@ -186,3 +186,34 @@ table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--
   .hello h1,.big .hello h1{font-size:1.5em}
   .grid{grid-template-columns:1fr 1fr}
 }
+
+/* Version 2: Notfall, Medikamente, Termine */
+.sos{display:flex;align-items:center;gap:16px;width:100%;margin:0 0 16px;padding:16px 20px;border:0;border-radius:20px;background:#C62828;color:#fff;text-align:left;text-decoration:none;box-shadow:0 4px 16px rgb(198 40 40/.3)}
+.sos svg{width:40px;height:40px;flex:none}
+.sos b{display:block;font-family:"Space Grotesk",sans-serif;font-size:1.35em;line-height:1.1}
+.sos small{display:block;color:rgb(255 255 255/.9);font-size:.85em}
+.sos:active{transform:scale(.99)}
+.sosbox{text-align:center;background:var(--redbg);border-color:transparent;padding:28px 20px}
+.sosbox.ok{background:var(--okbg)}
+.sosbox .big-ic{display:grid;place-items:center;width:72px;height:72px;margin:0 auto 12px;border-radius:50%;background:var(--card);color:var(--red)}
+.sosbox.ok .big-ic{color:var(--ok)}
+.sosbox .big-ic svg{width:40px;height:40px}
+.call112{font-size:1.15em;padding:16px}
+.call112 svg{width:24px;height:24px}
+.card.alarm{border:2px solid var(--red);background:var(--redbg)}
+.card.alarm .ic{background:#C62828;color:#fff}
+.medcard{margin-bottom:16px}
+.medcard h2{display:flex;align-items:center;gap:8px}
+.medcard h2 svg{width:26px;height:26px;color:var(--brand)}
+.med{display:flex;align-items:center;gap:14px;width:100%;padding:12px 14px;border:1.5px solid var(--line);border-radius:14px;background:var(--card);text-align:left}
+.med .t{font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:1.1em;min-width:3.2em}
+.med small{color:var(--muted)}
+.med .st{display:flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;background:var(--brand);color:var(--onb);font-weight:600;white-space:nowrap}
+.med .st svg{width:18px;height:18px}
+.med.late{border-color:var(--warn);background:var(--warnbg)}
+.med.done{opacity:.75}
+.med.done .st{background:var(--okbg);color:var(--ok)}
+@media (max-width:560px){.med{gap:10px;padding:10px}.med .st{padding:6px 10px;font-size:.9em}}
+.empty .fig{display:block}
+.call112{background:#C62828;color:#fff}
+@media (max-width:560px){.med{flex-wrap:wrap}.med .grow{flex:1 1 55%}.med .st{flex:1 0 100%;justify-content:center}}

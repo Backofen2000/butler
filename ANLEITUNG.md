@@ -89,5 +89,12 @@ Diese Anleitung braucht keine Vorkenntnisse. Rechne mit etwa einer Stunde, verte
 - Push-Benachrichtigungen aufs Handy
 - Admin: Benutzer, Passwörter, Familien, Produktfotos aus Open Food Facts
 
+### Neu in Version 2
+- Notfallknopf für Oma und Opa: alarmiert sofort alle Helfer, erinnert alle 5 Minuten neu, bis jemand übernimmt
+- Termine mit Abfahrtszeit; auf Wunsch wird automatisch ein Fahrdienst angelegt
+- Medikamente mit Uhrzeiten und „Genommen“-Knopf; nach einer Stunde ohne Haken bekommt der Admin Bescheid
+- Erinnerungen: Termin am Vorabend und eine Stunde vor Abfahrt, offene Aufgaben nach einer Stunde (nachts nicht)
+- Update von Version 1: `supabase/update-2.sql` einmal im SQL Editor ausführen
+
 ### Später geplant
-Kalender, Medikamente, Müllkalender, Sammelkarten, Notfallknopf, Erinnerung nach einer Stunde, Echo Show.
+Müllkalender, wiederkehrende Aufgaben, Sprachnachricht, täglicher Check-in, Sammelkarten, Home Assistant, Echo Show.
