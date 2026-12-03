@@ -35,7 +35,7 @@ const SUB = {
 };
 const CATS = [['obst', 'Obst und Gemüse'], ['kuehl', 'Kühlregal'], ['fleisch', 'Fleisch und Wurst'], ['brot', 'Brot und Frühstück'], ['vorrat', 'Nudeln und Konserven'], ['tk', 'Tiefkühl'], ['suess', 'Süßes und Knabbern'], ['getr', 'Getränke und Kaffee'], ['alk', 'Wein, Bier und Sekt'], ['dro', 'Drogerie']];
 const DUE = { heute: 'Heute', woche: 'Diese Woche', irgendwann: 'Irgendwann', datum: 'Bis zum …' };
-const STATUS = { entwurf: ['Entwurf', ''], offen: ['Wartet auf Helfer', 'warn'], uebernommen: ['In Arbeit', ''], erledigt: ['Erledigt', 'ok'], storniert: ['Zurückgezogen', 'red'] };
+const STATUS = { entwurf: ['Entwurf', ''], offen: ['Wartet auf Helfer', 'warn'], uebernommen: ['In Arbeit', ''], gemeldet: ['Fertig – wartet auf Haken', 'ok'], erledigt: ['Erledigt', 'ok'], storniert: ['Zurückgezogen', 'red'] };
 const STORES = { aldi: 'Aldi', ecenter: 'E-Center', egal: 'Egal' };
 
 /* ---------- Konten auf diesem Gerät ----------
@@ -57,7 +57,7 @@ function client(username) {
 const accounts = () => store.get(ACC_KEY, []);
 let sb = null;      // aktiver Zugang
 let me = null;      // aktives Profil
-const cache = { products: null, people: null, groups: null };
+const cache = { products: null, people: null, groups: null, tiles: null, settings: null };
 
 /* ---------- Kleine Helfer ---------- */
 function toast(msg, err) {
@@ -137,6 +137,29 @@ const name = id => cache.people?.[id]?.display_name || 'Jemand';
 const isParent = () => me?.role === 'eltern';
 const isAdmin = () => me?.role === 'admin';
 
+/* ---------- Kacheln und Einstellungen (vom Admin einstellbar) ---------- */
+async function tiles() {
+  if (!cache.tiles) cache.tiles = await q(sb.from('tiles').select('*').order('sort').order('key'));
+  return cache.tiles;
+}
+async function settings() {
+  if (!cache.settings) cache.settings = Object.fromEntries((await q(sb.from('settings').select('*'))).map(r => [r.key, r.value]));
+  return cache.settings;
+}
+const setting = (k, d = true) => cache.settings?.[k] ?? d;
+const tileOf = k => (cache.tiles || []).find(t => t.key === k);
+const typeTitle = k => tileOf(k)?.title || TYPES[k]?.[0] || 'Aufgabe';
+const typeIcon = k => IC[tileOf(k)?.icon] || IC[k] || IC.sonst;
+const tileVisible = (t, pid = me?.id) => !!t && t.active && !(t.hidden_for || []).includes(pid);
+const parentsList = () => Object.values(cache.people || {}).filter(p => p.role === 'eltern' && p.active);
+// Darf ich diese Aufgabe abhaken? (Auftraggeber, wer sie eingetragen hat, Oma/Opa, Admin – nie der Helfer selbst)
+const canConfirm = r => ['offen', 'uebernommen', 'gemeldet'].includes(r.status)
+  && (isAdmin() || (r.assignee !== me.id && (isParent() || r.created_by === me.id || r.entered_by === me.id)));
+function statusOf(r) {
+  if (r.status === 'gemeldet') return canConfirm(r) ? ['Fertig – bitte abhaken', 'gold'] : ['Fertig gemeldet', 'ok'];
+  return STATUS[r.status] || ['', ''];
+}
+
 /* ---------- An wen geht eine Anfrage? ---------- */
 let myGroupIds = null;
 async function loadTargets() {
@@ -205,7 +228,7 @@ async function activate(username) {
   if (!prof || !prof.active) { toast('Dieses Konto ist gesperrt.', true); await sb.auth.signOut(); removeAccount(username); return false; }
   me = prof;
   store.set(ACTIVE_KEY, username);
-  cache.products = cache.people = cache.groups = null;
+  cache.products = cache.people = cache.groups = cache.tiles = cache.settings = null;
   myGroupIds = null;
   document.body.classList.toggle('big', isParent());
   listen();
@@ -248,6 +271,11 @@ function listen() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'med_log' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'photos' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'checkins' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'reward_claims' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tiles' }, () => { cache.tiles = null; softRefresh(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'requests' }, soundFor)
     .subscribe();
 }
 function softRefresh() {
@@ -285,7 +313,7 @@ async function route(soft) {
   const scrollY = window.scrollY;
   if (!CFG.url || !CFG.anonKey) return renderNoConfig();
   const h = location.hash.replace(/^#\/?/, '');
-  const [page, arg] = h.split('/');
+  const [page, arg, arg2] = h.split('/');
 
   if (!me) {
     const list = accounts();
@@ -297,10 +325,17 @@ async function route(soft) {
   if (page === 'login') return renderLogin(arg === 'weitere');
   if (page === 'wer') return renderWho();
   try {
-    await Promise.all([people(), products()]);
+    await Promise.all([people(), products(), tiles(), settings()]);
     await loadTargets();
-    if (page === 'einkauf') await renderShop();
-    else if (page === 'neu') await renderNew(arg);
+    if (page === 'einkauf') await renderShop(arg);
+    else if (page === 'neu') await renderNew(arg, arg2);
+    else if (page === 'auftrag') await renderOrder(arg);
+    else if (page === 'abfall') await renderWaste();
+    else if (page === 'nummern') await renderContacts();
+    else if (page === 'dokumente') await renderDocs();
+    else if (page === 'fotos') await renderPhotos();
+    else if (page === 'diashow') await renderSlideshow();
+    else if (page === 'belohnungen') await renderRewards();
     else if (page === 'aufgabe') await renderRequest(+arg);
     else if (page === 'profil') await renderProfile();
     else if (page === 'meine') await renderHelper('meine');
@@ -309,7 +344,7 @@ async function route(soft) {
     else if (page === 'anfragen') await renderParentHome(true);
     else if (page === 'notfall') await renderEmergency(+arg);
     else if (page === 'termine') await renderAppointments();
-    else if (page === 'termin') await renderNewAppointment();
+    else if (page === 'termin') await renderNewAppointment(arg);
     else if (isParent()) await renderParentHome();
     else await renderHelper('offen');
   } catch (e) { fail(e); }
@@ -371,19 +406,19 @@ async function renderWho() {
 /* ---------- Startseite Oma und Opa ---------- */
 async function myRequests(all) {
   let qq = sb.from('requests').select('*').neq('status', 'entwurf').order('created_at', { ascending: false });
-  if (!all) qq = qq.in('status', ['offen', 'uebernommen']);
+  if (!all) qq = qq.in('status', ['offen', 'uebernommen', 'gemeldet']);
   else qq = qq.limit(40);
   const rows = await q(qq);
   const parents = Object.values(cache.people).filter(p => p.role === 'eltern').map(p => p.id);
   return rows.filter(r => r.created_by === me.id || (isParent() && parents.includes(r.created_by)));
 }
 function reqCard(r, opts = {}) {
-  const [st, cls] = STATUS[r.status];
+  const [st, cls] = statusOf(r);
   const who = r.assignee ? (isParent() ? `${esc(name(r.assignee))} kümmert sich darum` : `bei ${esc(name(r.assignee))}`) : '';
   return `<a class="card req ${r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status) ? 'alarm' : ''}" href="${r.type === 'notfall' && isParent() ? '#/notfall/' : '#/aufgabe/'}${r.id}" style="color:inherit;text-decoration:none">
-    <span class="ic">${IC[r.type] || IC.sonst}</span>
+    <span class="ic">${typeIcon(r.type)}</span>
     <div class="grow"><h3>${esc(r.title)}</h3>
-      <div class="meta">${opts.from ? `von ${esc(name(r.created_by))} · ` : ''}${esc(dueText(r))}${r.status === 'offen' && !isParent() ? ` · ${ago(r.sent_at || r.created_at)}` : ''}</div>
+      <div class="meta">${opts.from ? `von ${esc(name(r.created_by))}${r.entered_by ? ` (eingetragen von ${esc(name(r.entered_by))})` : ''} · ` : ''}${esc(dueText(r))}${r.status === 'offen' && !isParent() ? ` · ${ago(r.sent_at || r.created_at)}` : ''}</div>
       <div class="row" style="margin-top:6px;gap:8px"><span class="pill ${cls}">${st}</span>${who ? `<span class="muted" style="font-size:.9em">${who}</span>` : ''}
       ${!isParent() && r.status === 'offen' ? `<span class="pill gold">+${r.points} Punkte</span>` : ''}
       ${r.needs_license ? `<span class="pill">Führerschein</span>` : ''}
@@ -392,33 +427,58 @@ function reqCard(r, opts = {}) {
     </div></a>`;
 }
 async function renderParentHome(all) {
-  const [reqs, meds, appts] = await Promise.all([myRequests(all), todaysMeds(me.id), upcomingAppointments(3)]);
-  const firstName = me.display_name;
+  const T = cache.tiles.filter(t => tileVisible(t));
+  const has = k => T.some(t => t.kind === k);
+  const [reqs, meds, appts, claims, checked, waste, photo] = await Promise.all([
+    myRequests(all), has('medikamente') ? todaysMeds(me.id) : [], has('termine') ? upcomingAppointments(3) : [],
+    setting('rewards_on') ? q(sb.from('reward_claims').select('*').eq('status', 'angefragt').order('created_at')) : [],
+    has('checkin') ? q(sb.from('checkins').select('day').eq('profile_id', me.id).eq('day', todayKey())) : [],
+    has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null]);
   const sos = reqs.find(r => r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status));
+  const toConfirm = reqs.filter(r => r.status === 'gemeldet');
+  const rest = reqs.filter(r => r.status !== 'gemeldet');
+  const wx = T.find(t => t.kind === 'wetter');
+  const grid = T.filter(t => ['anfrage', 'einkauf', 'termine', 'abfall', 'nummern', 'dokumente', 'fotos'].includes(t.kind));
   app().innerHTML = header('Butler') + `<main class="wrap">
-    <div class="hello"><span class="fig">${BUTLER}</span><div><h1>${greeting()}, ${esc(firstName)}.</h1><p class="muted">Womit darf ich Ihnen helfen?</p></div></div>
-    ${sos ? `<a class="sos" href="#/notfall/${sos.id}">${IC.notfall}<span><b>Notfall gemeldet</b><small>${sos.assignee ? esc(name(sos.assignee)) + ' kommt' : 'Ihre Familie ist alarmiert'}</small></span></a>`
-      : `<button class="sos" data-act="sos">${IC.notfall}<span><b>Notfall</b><small>Sofort die Familie rufen</small></span></button>`}
-    ${medCard(meds)}
-    <div class="tiles">
-      ${Object.entries(TYPES).filter(([k]) => k !== 'notfall').map(([k, [t, s]]) => `<a class="tile ${k === 'einkauf' ? 'main' : ''}" href="${k === 'einkauf' ? '#/einkauf' : '#/neu/' + k}">
-        <span class="ic">${IC[k]}</span><b>${t}</b><span>${s}</span></a>`).join('')}
-      <a class="tile" href="#/termine"><span class="ic">${IC.cal}</span><b>Termine</b><span>Arzt, Friseur, mit Abfahrtszeit</span></a>
-    </div>
+    <div class="hello"><span class="fig">${BUTLER}</span><div><h1>${greeting()}, ${esc(me.display_name)}.</h1><p class="muted">Womit darf ich Ihnen helfen?</p></div></div>
+    ${has('notfall') ? (sos ? `<a class="sos" href="#/notfall/${sos.id}">${IC.notfall}<span><b>Notfall gemeldet</b><small>${sos.assignee ? esc(name(sos.assignee)) + ' kommt' : 'Ihre Familie ist alarmiert'}</small></span></a>`
+      : `<button class="sos" data-act="sos">${IC.notfall}<span><b>Notfall</b><small>Sofort die Familie rufen</small></span></button>`) : ''}
+    ${has('checkin') ? (checked.length ? `<div class="card okline">${IC.tick} Heute schon gemeldet: Ihnen geht es gut. Danke!</div>`
+      : `<button class="checkin" data-act="checkin">${IC.heart}<span><b>Mir geht es gut</b><small>Einmal am Tag tippen, dann weiß die Familie Bescheid</small></span></button>`) : ''}
+    ${toConfirm.length ? `<h2 style="margin:6px 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:18px">${toConfirm.map(r => `<div class="card confirm">
+      <div class="row"><span class="ic">${typeIcon(r.type)}</span><div class="grow"><h3>${esc(r.title)}</h3><p class="muted">${esc(name(r.assignee))} hat das erledigt. Stimmt das?</p></div></div>
+      <div class="row"><button class="btn ok" data-confirm="${r.id}">${IC.tick} Ja, erledigt</button><a class="btn ghost" href="#/aufgabe/${r.id}">Ansehen</a></div></div>`).join('')}</div>` : ''}
+    ${claims.map(c => `<div class="card confirm" style="margin-bottom:14px"><div class="row"><span class="ic">${IC.gift}</span><div class="grow"><h3>${esc(name(c.profile_id))} möchte einlösen</h3><p>${esc(c.title)}</p></div></div>
+      <div class="row"><button class="btn ok" data-claim="${c.id}" data-ok="1">Ja, eingelöst</button><button class="btn ghost" data-claim="${c.id}" data-ok="0">Nein</button></div></div>`).join('')}
+    ${wx || waste.length ? `<div class="infos">${wx ? `<div class="card wx" id="wx" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
+      ${waste.length ? `<a class="card wastecard" href="#/abfall">${IC.trash}<div><b>${esc(fmtDay(waste[0].day + 'T12:00'))}</b><div class="bins">${waste[0].bins.map(b => `<span class="bin" style="--c:${esc(b.color)}">${esc(b.name)}</span>`).join('')}</div></div></a>` : ''}</div>` : ''}
+    ${has('medikamente') ? medCard(meds) : ''}
+    <div class="tiles">${grid.map(t => tileLink(t)).join('')}</div>
+    ${photo ? `<div class="row between" style="margin:28px 0 12px"><h2>Neu auf der Fotowand</h2><a class="btn ghost small" href="#/fotos">Alle Fotos</a></div>
+      <a class="card photocard" href="#/fotos"><img src="${esc(photo.url)}" alt=""><span>${esc(photo.caption || '')}<small class="muted"> · ${esc(name(photo.created_by))}, ${ago(photo.created_at)}</small></span></a>` : ''}
     ${appts.length ? `<div class="row between" style="margin:28px 0 12px"><h2>Nächste Termine</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
       <div class="list">${appts.map(apptCard).join('')}</div>` : ''}
     <div class="row between" style="margin:28px 0 12px"><h2>${all ? 'Alle Ihre Anfragen' : 'Ihre offenen Anfragen'}</h2>
       <a class="btn ghost small" href="${all ? '#/' : '#/anfragen'}">${all ? 'Nur offene' : 'Alle zeigen'}</a></div>
-    <div class="list">${reqs.length ? reqs.map(r => reqCard(r)).join('') : `<div class="card empty">Im Moment ist nichts offen.</div>`}</div>
+    <div class="list">${rest.length ? rest.map(r => reqCard(r)).join('') : `<div class="card empty">Im Moment ist nichts offen.</div>`}</div>
   </main>`;
   bindHeader();
+  if (wx) loadWeather($('#wx'));
   app().onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     try {
       if (b.dataset.act === 'sos') return sosDialog();
+      if (b.dataset.act === 'checkin') { await rpc('checkin'); confetti(); toast('Danke! Ihre Familie weiß Bescheid.'); return route(true); }
       if (b.dataset.med) return toggleMed(b);
+      if (b.dataset.confirm) { await rpc('complete_request', { p_id: +b.dataset.confirm }); confetti(); toast('Abgehakt. Danke!'); return route(true); }
+      if (b.dataset.claim) { await rpc('settle_claim', { p_id: +b.dataset.claim, p_ok: b.dataset.ok === '1' }); if (b.dataset.ok === '1') confetti(); return route(true); }
     } catch (err) { fail(err); }
   };
+}
+function tileLink(t, forId) {
+  const f = forId ? '/' + forId : '';
+  const href = { anfrage: '#/neu/' + t.key + f, einkauf: '#/einkauf' + f, termine: forId ? '#/termin/' + forId : '#/termine', abfall: '#/abfall', nummern: '#/nummern', dokumente: '#/dokumente', fotos: '#/fotos' }[t.kind] || '#/';
+  return `<a class="tile ${t.kind === 'einkauf' ? 'main' : ''}" href="${href}"><span class="ic">${IC[t.icon] || IC.sonst}</span><b>${esc(t.title)}</b><span>${esc(t.subtitle)}</span></a>`;
 }
 function bindHeader() {
   const s = $('[data-act=switch]');
@@ -427,8 +487,9 @@ function bindHeader() {
 
 /* ---------- Laden: Einkaufen mit Bildern ---------- */
 let shopCat = 'obst', shopSearch = '';
-async function renderShop() {
-  const list = await rpc('current_shopping_list');
+async function renderShop(forId) {
+  if (forId && !parentsList().some(p => p.id === forId)) { location.hash = '#/auftrag'; return; }
+  const list = await rpc('current_shopping_list', forId ? { p_for: forId } : {});
   const items = await q(sb.from('shopping_items').select('*').eq('request_id', list.id).order('created_at'));
   const P = cache.products;
   const inList = Object.fromEntries(items.filter(i => i.product_id).map(i => [i.product_id, i]));
@@ -440,7 +501,8 @@ async function renderShop() {
   const count = items.reduce((s, i) => s + i.qty, 0);
   const sent = list.status !== 'entwurf';
 
-  app().innerHTML = header('Einkaufen', '#/') + `<main class="wrap">
+  app().innerHTML = header(forId ? 'Einkauf für ' + name(forId) : 'Einkaufen', forId ? '#/auftrag/' + forId : '#/') + `<main class="wrap">
+    ${forId ? `<div class="card forbox">Sie tragen den Einkauf für <b>${esc(name(forId))}</b> ein, zum Beispiel nach einem Anruf. Oma und Opa sehen denselben Zettel.</div>` : ''}
     ${sent ? `<div class="card" style="margin-bottom:14px;background:var(--okbg);border-color:transparent">Dieser Einkaufszettel ist schon abgeschickt${list.assignee ? ` – ${esc(name(list.assignee))} kümmert sich darum` : ''}. Sie können trotzdem noch etwas ergänzen.</div>` : ''}
     <div class="shop"><section>
       <div class="search"><input class="in-f" id="sq" type="search" placeholder="Suchen, z. B. Milch" value="${esc(shopSearch)}" aria-label="Produkt suchen"></div>
@@ -492,7 +554,7 @@ async function renderShop() {
         });
         return;
       }
-      if ('send' in t.dataset) return sendListDialog(list);
+      if ('send' in t.dataset) return sendListDialog(list, forId);
     } catch (err) { fail(err); }
   };
 }
@@ -515,58 +577,74 @@ function bindChips(root) {
   }));
 }
 const chipVal = (root, g) => root.querySelector(`[data-group=${g}] [aria-pressed=true]`)?.dataset.v;
-function sendListDialog(list) {
+function sendListDialog(list, forId) {
+  const F = tileOf('einkauf')?.fields || {};
   const d = dialog(`<form method="dialog"><div class="db"><h2>Einkauf abschicken</h2>
-    ${dueFields(list)}
-    ${targetField(list)}
-    <label class="f">Welcher Laden?</label><div class="chips" data-group="store">${Object.entries(STORES).map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === (list.store || 'egal')}">${l}</button>`).join('')}</div>
-    <label class="f" for="sn">Noch etwas dazu? (freiwillig)</label><textarea class="in-f" id="sn" maxlength="500">${esc(list.note || '')}</textarea></div>
+    ${F.due !== false ? dueFields(list) : ''}
+    ${F.target !== false ? targetField(list) : ''}
+    ${F.store !== false ? `<label class="f">Welcher Laden?</label><div class="chips" data-group="store">${Object.entries(STORES).map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === (list.store || 'egal')}">${l}</button>`).join('')}</div>` : ''}
+    ${F.note !== false ? `<label class="f" for="sn">Noch etwas dazu? (freiwillig)</label><textarea class="in-f" id="sn" maxlength="500">${esc(list.note || '')}</textarea>` : ''}</div>
     <div class="df"><button class="btn ghost" value="0" formnovalidate>Zurück</button><button class="btn" value="1">Abschicken</button></div></form>`, bindChips);
   d.addEventListener('close', async () => {
     if (d.returnValue !== '1') return;
-    const due = chipVal(d, 'due'), dd = d.querySelector('#dd').value || null;
+    const due = chipVal(d, 'due') || 'woche', dd = d.querySelector('#dd')?.value || null;
     if (due === 'datum' && !dd) return toast('Bitte ein Datum wählen.', true);
     try {
-      await rpc('send_shopping_list', { p_id: list.id, p_due_kind: due, p_due_date: due === 'datum' ? dd : null, p_store: chipVal(d, 'store'), p_note: d.querySelector('#sn').value, ...targetArgs(d) });
-      toast('Abgeschickt. Ihre Helfer werden benachrichtigt.');
+      await rpc('send_shopping_list', { p_id: list.id, p_due_kind: due, p_due_date: due === 'datum' ? dd : null, p_store: chipVal(d, 'store') || null, p_note: d.querySelector('#sn')?.value || '', ...targetArgs(d) });
+      toast(forId ? 'Abgeschickt. Die Helfer und ' + name(forId) + ' bekommen Bescheid.' : 'Abgeschickt. Ihre Helfer werden benachrichtigt.');
       location.hash = '#/';
     } catch (err) { fail(err); }
   });
 }
 
 /* ---------- Neue Anfrage (Fahrdienst, Technik, …) ---------- */
-async function renderNew(type) {
-  if (!TYPES[type] || type === 'einkauf' || type === 'notfall') { location.hash = '#/'; return; }
-  const [title, sub] = TYPES[type];
-  app().innerHTML = header(title, '#/') + `<main class="wrap" style="max-width:720px"><form class="card" id="nf">
-    <div class="row"><span class="tile" style="min-height:0;padding:0;border:0;box-shadow:none"><span class="ic">${IC[type]}</span></span><div><h1>${title}</h1><p class="muted">${sub}</p></div></div>
-    ${SUB[type] ? `<label class="f">Worum geht es?</label><div class="chips" data-group="sub">${SUB[type].map(s => `<button type="button" class="chip" data-v="${esc(s)}" aria-pressed="false">${esc(s)}</button>`).join('')}</div>` : ''}
-    <label class="f" for="nt">${type === 'fahrt' ? 'Wohin soll es gehen?' : 'Kurz beschreiben'}</label>
-    <input class="in-f" id="nt" maxlength="100" placeholder="${type === 'fahrt' ? 'z. B. Augenarzt Dr. Müller, Hauptstraße 5' : 'z. B. Der Fernseher zeigt kein Bild'}">
-    <label class="f" for="nn">Weitere Hinweise (freiwillig)</label><textarea class="in-f" id="nn" maxlength="1000"></textarea>
-    ${type === 'fahrt' ? `<label class="f" for="fd">Wann ist die Abfahrt?</label><div class="row"><input class="in-f grow" type="date" id="fd" required><input class="in-f" style="width:140px" type="time" id="ft" required value="09:00"></div>` : dueFields()}
-    ${targetField()}
-    <button class="btn wide" style="margin-top:20px">Anfrage abschicken</button></form></main>`;
+async function renderNew(type, forId) {
+  const t = tileOf(type);
+  if (!t || t.kind !== 'anfrage' || (!forId && isParent() && !tileVisible(t))) { location.hash = '#/'; return; }
+  const forP = forId ? parentsList().find(p => p.id === forId) : null;
+  if (forId && !forP) { location.hash = '#/auftrag'; return; }
+  const F = t.fields || {};
+  const sub = Array.isArray(F.sub) ? F.sub.filter(Boolean) : [];
+  app().innerHTML = header(t.title, forId ? '#/auftrag/' + forId : '#/') + `<main class="wrap" style="max-width:720px"><form class="card" id="nf">
+    <div class="row"><span class="tile" style="min-height:0;padding:0;border:0;box-shadow:none"><span class="ic">${IC[t.icon] || IC.sonst}</span></span><div><h1>${esc(t.title)}</h1><p class="muted">${esc(t.subtitle)}</p></div></div>
+    ${forP ? `<div class="forbox">Auftrag für <b>${esc(forP.display_name)}</b>, zum Beispiel nach einem Anruf. ${esc(forP.display_name)} bekommt Bescheid und kann ihn später abhaken.</div>` : ''}
+    ${sub.length ? `<label class="f">Worum geht es?</label><div class="chips" data-group="sub">${sub.map(s => `<button type="button" class="chip" data-v="${esc(s)}" aria-pressed="false">${esc(s)}</button>`).join('')}</div>` : ''}
+    ${F.text !== false ? `<label class="f" for="nt">${esc(F.text_label || 'Kurz beschreiben')}</label>
+    <input class="in-f" id="nt" maxlength="100" placeholder="${esc(F.text_placeholder || 'Ein paar Worte genügen')}">` : ''}
+    ${F.voice ? voiceBox() : ''}
+    ${F.note !== false || F.voice ? `<label class="f" for="nn">${F.note !== false ? 'Weitere Hinweise (freiwillig)' : 'Was Sie gesagt haben'}</label><textarea class="in-f" id="nn" maxlength="1000"></textarea>` : ''}
+    ${F.depart ? `<label class="f" for="fd">Wann ist die Abfahrt?</label><div class="row"><input class="in-f grow" type="date" id="fd" required min="${todayKey()}"><input class="in-f" style="width:140px" type="time" id="ft" required value="09:00"></div>`
+      : F.due !== false ? dueFields() : ''}
+    ${F.target !== false ? targetField() : ''}
+    ${t.needs_license ? `<p class="muted" style="margin-top:12px">Diese Aufgabe kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
+    <button class="btn wide" style="margin-top:20px">${forP ? 'Für ' + esc(forP.display_name) + ' abschicken' : 'Anfrage abschicken'}</button></form></main>`;
   bindHeader();
   const f = $('#nf'); bindChips(f);
+  const voice = bindVoice(f, $('#nn'));
   f.onsubmit = async e => {
     e.preventDefault();
     const subv = chipVal(f, 'sub');
-    const text = $('#nt').value.trim();
-    const t = [subv, text].filter(Boolean).join(': ') || title;
-    let args = { p_type: type, p_title: t.slice(0, 140), p_note: $('#nn').value, p_due_kind: 'woche', p_due_date: null, p_depart_at: null, p_store: null, ...targetArgs(f) };
-    if (type === 'fahrt') {
+    const text = $('#nt')?.value.trim() || '';
+    const said = $('#nn')?.value.trim() || '';
+    const tt = [subv, text].filter(Boolean).join(': ') || (said && !text ? said.slice(0, 80) : '') || t.title;
+    let args = { p_type: type, p_title: tt.slice(0, 140), p_note: said, p_due_kind: 'woche', p_due_date: null, p_depart_at: null, p_store: null, ...targetArgs(f), p_for: forId || null, p_audio: null };
+    if (F.depart) {
       const at = new Date($('#fd').value + 'T' + $('#ft').value);
       if (isNaN(at)) return toast('Bitte Datum und Uhrzeit wählen.', true);
       args = { ...args, p_due_kind: 'datum', p_due_date: $('#fd').value, p_depart_at: at.toISOString() };
-    } else {
-      args.p_due_kind = chipVal(f, 'due');
+    } else if (F.due !== false) {
+      args.p_due_kind = chipVal(f, 'due') || 'woche';
       args.p_due_date = args.p_due_kind === 'datum' ? ($('#dd').value || null) : null;
       if (args.p_due_kind === 'datum' && !args.p_due_date) return toast('Bitte ein Datum wählen.', true);
     }
-    f.querySelector('button.btn').disabled = true;
-    try { await rpc('create_request', args); toast('Abgeschickt. Ihre Helfer werden benachrichtigt.'); location.hash = '#/'; }
-    catch (err) { fail(err); f.querySelector('button.btn').disabled = false; }
+    const btn = f.querySelector('button.btn.wide'); btn.disabled = true;
+    try {
+      if (voice?.on) await voice.stop();
+      if (voice?.blob) args.p_audio = await uploadVoice(voice.blob);
+      await rpc('create_request', args);
+      toast(forP ? 'Abgeschickt. ' + forP.display_name + ' und die Helfer bekommen Bescheid.' : 'Abgeschickt. Ihre Helfer werden benachrichtigt.');
+      location.hash = '#/';
+    } catch (err) { fail(err); btn.disabled = false; }
   };
 }
 
@@ -580,21 +658,26 @@ async function renderRequest(id) {
   ]);
   const mine = r.assignee === me.id;
   const parentsIds = Object.values(cache.people).filter(p => p.role === 'eltern').map(p => p.id);
-  const canCancel = !['erledigt', 'storniert'].includes(r.status) && (r.created_by === me.id || isAdmin() || (isParent() && parentsIds.includes(r.created_by)));
-  const [st, cls] = STATUS[r.status];
+  const canCancel = ['offen', 'uebernommen'].includes(r.status) && (r.created_by === me.id || r.entered_by === me.id || isAdmin() || (isParent() && parentsIds.includes(r.created_by)));
+  const [st, cls] = statusOf(r);
+  const audio = r.audio_path ? await signedUrl(r.audio_path).catch(() => '') : '';
   const bought = items.filter(i => i.bought).length;
   const back = isParent() ? '#/' : mine ? '#/meine' : '#/';
 
-  app().innerHTML = header(TYPES[r.type][0], back) + `<main class="wrap" style="max-width:820px"><div class="stack">
+  app().innerHTML = header(typeTitle(r.type), back) + `<main class="wrap" style="max-width:820px"><div class="stack">
     <div class="card stack">
       <div class="row"><span class="pill ${cls}">${st}</span>${!isParent() ? `<span class="pill gold">${r.points} Punkte</span>` : ''}${r.needs_license ? '<span class="pill">Führerschein nötig</span>' : ''}${r.store ? `<span class="pill">${esc(STORES[r.store] || r.store)}</span>` : ''}${targetName(r) ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}</div>
       <h1>${esc(r.title)}</h1>
-      <p class="muted">Von ${esc(name(r.created_by))} · ${esc(dueText(r))}${r.assignee ? ` · ${isParent() ? esc(name(r.assignee)) + ' kümmert sich darum' : 'übernommen von ' + esc(name(r.assignee))}` : ''}</p>
+      <p class="muted">Von ${esc(name(r.created_by))}${r.entered_by ? ` (eingetragen von ${esc(name(r.entered_by))})` : ''} · ${esc(dueText(r))}${r.assignee ? ` · ${isParent() ? esc(name(r.assignee)) + ' kümmert sich darum' : 'übernommen von ' + esc(name(r.assignee))}` : ''}</p>
       ${r.note ? `<p style="white-space:pre-wrap">${esc(r.note)}</p>` : ''}
+      ${audio ? `<div><small class="muted">Sprachnachricht</small><audio controls preload="none" src="${esc(audio)}" style="width:100%"></audio></div>` : ''}
+      ${r.status === 'gemeldet' ? `<div class="forbox">${esc(name(r.assignee))} hat die Aufgabe als erledigt gemeldet${r.reported_at ? ' (' + ago(r.reported_at) + ')' : ''}.${canConfirm(r) ? ' Bitte abhaken, wenn alles passt.' : ' Jetzt fehlt nur noch der Haken vom Auftraggeber.'}</div>` : ''}
       ${!isParent() && cache.people[r.created_by]?.phone ? `<a class="btn sec" href="tel:${esc(cache.people[r.created_by].phone.replace(/[^0-9+]/g, ''))}">${IC.phone} ${esc(name(r.created_by))} anrufen</a>` : ''}
       <div class="row">
         ${!isParent() && r.status === 'offen' && (isForMe(r) || r.type === 'notfall') ? `<button class="btn ok" data-act="take">Ich übernehme das</button>` : ''}
-        ${(mine || isAdmin()) && r.status === 'uebernommen' ? `<button class="btn ok" data-act="done">${IC.tick} Erledigt</button><button class="btn warn" data-act="giveback">Abgeben</button>` : ''}
+        ${mine && r.status === 'uebernommen' ? `<button class="btn ok" data-act="report">${IC.tick} Ich bin fertig</button>` : ''}
+        ${(mine || isAdmin()) && r.status === 'uebernommen' ? `<button class="btn warn" data-act="giveback">Abgeben</button>` : ''}
+        ${canConfirm(r) ? `<button class="btn ${r.status === 'gemeldet' ? 'ok' : 'sec'}" data-act="confirm">${IC.tick} ${r.status === 'gemeldet' ? 'Ja, erledigt – abhaken' : 'Ist erledigt – abhaken'}</button>` : ''}
         ${isParent() && r.type === 'einkauf' && ['offen', 'uebernommen'].includes(r.status) ? `<a class="btn sec" href="#/einkauf">Zettel ergänzen</a>` : ''}
         ${canCancel ? `<button class="btn red" data-act="cancel">${isParent() || r.created_by === me.id ? 'Zurückziehen' : 'Absagen'}</button>` : ''}
       </div>
@@ -602,7 +685,7 @@ async function renderRequest(id) {
     ${r.type === 'einkauf' ? `<div class="card"><div class="row between"><h2>Einkaufszettel</h2>${!isParent() ? `<span class="pill ${bought === items.length && items.length ? 'ok' : ''}">${bought} von ${items.length} im Wagen</span>` : ''}</div>
       <div class="list" style="margin-top:12px">${items.map(i => {
         const p = itemProduct(i);
-        const canTick = mine && r.status === 'uebernommen';
+        const canTick = mine && ['uebernommen', 'gemeldet'].includes(r.status);
         return `<button class="buy" ${canTick ? `data-buy="${i.id}"` : 'disabled'} aria-pressed="${i.bought}">${art(p)}
           <span class="grow"><b>${i.qty} × ${esc(p?.name)}</b><br><small class="muted">${esc([p?.size, i.note].filter(Boolean).join(' · '))}</small></span>
           ${canTick || i.bought ? `<span class="tick">${i.bought ? IC.tick : ''}</span>` : ''}</button>`;
@@ -636,9 +719,13 @@ async function renderRequest(id) {
       if (act === 'take') {
         await rpc('take_request', { p_id: id }); confetti(); toast('Super, danke! Die Aufgabe gehört jetzt dir.'); return route(true);
       }
-      if (act === 'done') {
-        if (r.type === 'einkauf' && bought < items.length && !(await ask('Nicht alles im Wagen', `${items.length - bought} Artikel sind noch nicht abgehakt. Trotzdem als erledigt melden?`, 'Ja, erledigt', 'Zurück'))) return;
-        await rpc('complete_request', { p_id: id }); confetti(); toast(`Erledigt! Danke dir.`); location.hash = '#/meine'; return;
+      if (act === 'report') {
+        if (r.type === 'einkauf' && bought < items.length && !(await ask('Nicht alles im Wagen', `${items.length - bought} Artikel sind noch nicht abgehakt. Trotzdem als fertig melden?`, 'Ja, fertig', 'Zurück'))) return;
+        await rpc('report_done', { p_id: id }); confetti(); toast(`Super! ${name(r.created_by)} hakt es noch ab, dann gibt es die Punkte.`); return route(true);
+      }
+      if (act === 'confirm') {
+        if (r.status !== 'gemeldet' && !(await ask('Als erledigt abhaken?', r.assignee ? `${name(r.assignee)} hat noch nicht „fertig“ gemeldet.` : 'Niemand hatte die Aufgabe übernommen.', 'Ja, abhaken', 'Zurück'))) return;
+        await rpc('complete_request', { p_id: id }); confetti(); toast(r.assignee ? `Abgehakt. ${name(r.assignee)} bekommt Bescheid.` : 'Abgehakt.'); return route(true);
       }
       if (act === 'giveback') {
         const d = dialog(`<form method="dialog"><div class="db"><h2>Aufgabe abgeben?</h2><p class="muted">Sie geht zurück an alle Helfer. Kein Problem, das passiert.</p>
@@ -660,10 +747,11 @@ async function renderRequest(id) {
 
 /* ---------- Helfer ---------- */
 async function renderHelper(tab) {
-  const rows = await q(sb.from('requests').select('*').in('status', ['offen', 'uebernommen']).order('created_at', { ascending: true }));
+  const rows = await q(sb.from('requests').select('*').in('status', ['offen', 'uebernommen', 'gemeldet']).order('created_at', { ascending: true }));
   const urgent = r => (r.type === 'notfall' ? 0 : 1);
   const open = rows.filter(r => r.status === 'offen' && (r.type === 'notfall' || isForMe(r))).sort((a, b) => urgent(a) - urgent(b));
-  const mine = rows.filter(r => r.status === 'uebernommen' && r.assignee === me.id).sort((a, b) => urgent(a) - urgent(b));
+  const mine = rows.filter(r => ['uebernommen', 'gemeldet'].includes(r.status) && r.assignee === me.id).sort((a, b) => urgent(a) - urgent(b) || (a.status === 'gemeldet') - (b.status === 'gemeldet'));
+  const toConfirm = rows.filter(r => r.status === 'gemeldet' && canConfirm(r) && (isAdmin() || r.created_by === me.id || r.entered_by === me.id));
   const list = tab === 'meine' ? mine : open;
   const appts = tab === 'offen' ? await upcomingAppointments(5, 7) : [];
   const shopIds = list.filter(r => r.type === 'einkauf').map(r => r.id);
@@ -674,15 +762,32 @@ async function renderHelper(tab) {
     return `<div class="thumbs">${its.slice(0, 8).map(i => art(itemProduct(i))).join('')}${its.length > 8 ? `<span class="pill">+${its.length - 8}</span>` : ''}</div>`;
   };
   const firstName = me.display_name.split(' ')[0];
+  const busy = mine.filter(r => r.status === 'uebernommen').length;
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig" style="width:72px;height:72px">${BUTLER}</span><div><h1>${tab === 'meine' ? 'Deine Aufgaben' : `Hallo ${esc(firstName)}!`}</h1>
-    <p class="muted">${tab === 'meine' ? (mine.length ? 'Das hast du übernommen.' : '') : open.length ? `${open.length} ${open.length === 1 ? 'Aufgabe wartet' : 'Aufgaben warten'} auf jemanden.` : 'Gerade ist alles versorgt.'}</p></div></div>
+    <p class="muted">${tab === 'meine' ? (mine.length ? 'Das hast du übernommen. Wenn du fertig bist, tippe auf „Ich bin fertig“. Abhaken macht der Auftraggeber.' : '') : open.length ? `${open.length} ${open.length === 1 ? 'Aufgabe wartet' : 'Aufgaben warten'} auf jemanden.` : 'Gerade ist alles versorgt.'}</p></div></div>
+    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(p.display_name)).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a></div>` : ''}
+    ${toConfirm.length && tab === 'offen' ? `<h2 style="margin:0 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:22px">${toConfirm.map(r => reqCard(r, { from: true })).join('')}</div>` : ''}
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
     <div class="list">${list.length ? list.map(r => reqCard(r, { from: true, thumbs: thumbs(r) })).join('') :
       `<div class="card empty"><span class="fig">${BUTLER}</span>${tab === 'meine' ? 'Du hast gerade nichts übernommen. Schau unter „Offen“.' : 'Alles erledigt. Danke!'}</div>`}</div>
     ${tab === 'offen' ? `<div class="row between" style="margin:28px 0 12px"><h2>Termine diese Woche</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
       <div class="list">${appts.length ? appts.map(apptCard).join('') : '<div class="card empty">Keine Termine in den nächsten 7 Tagen.</div>'}</div>` : ''}
-  </main>` + tabs(tab, { offen: open.length, meine: mine.length });
+  </main>` + tabs(tab, { offen: open.length + toConfirm.length, meine: busy });
+  bindHeader();
+}
+
+/* Auftrag im Namen von Oma/Opa (z. B. nach einem Anruf) */
+async function renderOrder(forId) {
+  if (isParent()) { location.hash = '#/'; return; }
+  const ps = parentsList();
+  const cur = ps.find(p => p.id === forId) || (ps.length === 1 ? ps[0] : null);
+  const T = cache.tiles.filter(t => t.active && ['anfrage', 'einkauf', 'termine'].includes(t.kind));
+  app().innerHTML = header('Für Oma und Opa eintragen', '#/') + `<main class="wrap" style="max-width:900px"><div class="stack">
+    <p class="muted">Wenn Oma oder Opa anrufen, trägst du die Aufgabe hier für sie ein. Sie läuft dann genau so, als hätten sie sie selbst geschickt. Abhaken können danach sie, du und der Admin.</p>
+    ${ps.length ? `<label class="f">Für wen?</label><div class="chips">${ps.map(p => `<a class="chip" href="#/auftrag/${p.id}" aria-pressed="${cur?.id === p.id}">${esc(p.display_name)}</a>`).join('')}</div>` : '<div class="card empty">Es gibt noch keine Benutzer mit der Rolle Oma/Opa.</div>'}
+    ${cur ? `<h2 style="margin-top:22px">Was braucht ${esc(cur.display_name)}?</h2><div class="tiles">${T.map(t => tileLink(t, cur.id)).join('')}</div>` : ''}
+  </div></main>` + tabs('offen');
   bindHeader();
 }
 
@@ -693,25 +798,87 @@ function level(p) {
   const next = lv[i + 1];
   return { name: lv[i][1], next: next?.[1], need: next ? next[0] - p : 0, pct: next ? Math.round((p - lv[i][0]) / (next[0] - lv[i][0]) * 100) : 100 };
 }
+let rankMonth = null;
+const monthKey = d => dayKey(d).slice(0, 7) + '-01';
+const monthName = k => new Date(k + 'T12:00').toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+function lastMonths(n) {
+  const out = [], d = new Date(todayKey().slice(0, 7) + '-15T12:00');
+  for (let i = 0; i < n; i++) { out.push(dayKey(d).slice(0, 7) + '-01'); d.setMonth(d.getMonth() - 1); }
+  return out;
+}
+const BADGES = [
+  ['erste', 'Erste Hilfe', '1 Aufgabe erledigt', s => s.done >= 1, IC.heart],
+  ['einkauf', 'Einkaufsheld', '10 Einkäufe', s => s.types.einkauf >= 10, IC.einkauf],
+  ['fahrt', 'Chauffeur', '5 Fahrten', s => s.types.fahrt >= 5, IC.fahrt],
+  ['technik', 'Technik-Profi', '5 Technik-Aufgaben', s => s.types.technik >= 5, IC.technik],
+  ['defekt', 'Handwerker', '5 Reparaturen', s => s.types.defekt >= 5, IC.defekt],
+  ['spring', 'Einspringer', 'Für jemanden eingesprungen', s => s.jumps >= 1, IC.repeat],
+  ['notfall', 'Retter', 'Einen Notfall übernommen', s => s.types.notfall >= 1, IC.notfall],
+  ['foto', 'Fotograf', '5 Fotos geteilt', s => s.photos >= 5, IC.cam],
+  ['sammler', 'Sammler', '6 verschiedene Karten', s => s.cards >= 6, IC.star],
+  ['treu', 'Treue Seele', '50 Aufgaben erledigt', s => s.done >= 50, IC.gift]
+];
 async function renderRanking() {
-  const rows = await rpc('ranking');
-  const mine = rows.find(r => r.profile_id === me.id);
-  const pts = mine ? +mine.points : 0;
-  const L = level(pts);
-  const groups = [...new Set(rows.map(r => r.group_name))];
+  const cur = monthKey(Date.now());
+  const histOk = isAdmin() || setting('ranking_history');
+  if (!rankMonth || (!histOk && rankMonth !== cur)) rankMonth = cur;
+  const [rows, log, balance, rewards, claims, drops, done, photos] = await Promise.all([
+    rpc('ranking', { p_month: rankMonth }),
+    q(sb.from('points_log').select('points,reason').eq('profile_id', me.id)),
+    rpc('my_balance'),
+    setting('rewards_on') ? q(sb.from('rewards').select('*').eq('active', true).order('points')) : [],
+    setting('rewards_on') ? q(sb.from('reward_claims').select('*').eq('profile_id', me.id).order('created_at', { ascending: false }).limit(10)) : [],
+    q(sb.from('card_drops').select('*').eq('profile_id', me.id).order('created_at')),
+    q(sb.from('requests').select('type').eq('assignee', me.id).eq('status', 'erledigt')),
+    q(sb.from('photos').select('id').eq('created_by', me.id))]);
+  const life = log.reduce((a, l) => a + l.points, 0);
+  const L = level(life);
+  const monthPts = +(rows.find(r => r.profile_id === me.id)?.points || 0);
+  const groupsN = [...new Set(rows.map(r => r.group_name))];
+  const own = [...new Set(drops.map(d => d.card))];
+  const st = { done: done.length, types: done.reduce((a, r) => (a[r.type] = (a[r.type] || 0) + 1, a), {}), jumps: log.filter(l => /Einspring/.test(l.reason)).length, photos: photos.length, cards: own.length };
+  const pending = claims.filter(c => c.status === 'angefragt');
   app().innerHTML = header('Punkte') + `<main class="wrap" style="max-width:760px"><div class="stack">
     <div class="score"><span class="fig" style="width:72px;height:72px;flex:none">${BUTLER}</span><div class="grow">
-      <div class="num">${pts}</div><div>Punkte · Rang <b>${L.name}</b></div>
+      <div class="num">${monthPts}</div><div>Punkte im ${esc(monthName(rankMonth).split(' ')[0])} · Rang <b>${L.name}</b></div>
       <div class="lvl"><i style="width:${L.pct}%"></i></div>
-      <small>${L.next ? `Noch ${L.need} Punkte bis ${L.next}` : 'Höchster Rang erreicht!'}</small></div></div>
-    <p class="muted">Punkte gibt es fürs Erledigen. Wer einspringt, wenn jemand abgeben musste oder eine Aufgabe lange wartet, bekommt 10 Punkte extra.</p>
-    ${groups.length ? groups.map(g => {
+      <small>Insgesamt ${life} Punkte · ${L.next ? `noch ${L.need} bis ${L.next}` : 'höchster Rang!'}</small></div></div>
+    <p class="muted">Punkte gibt es, wenn der Auftraggeber die Aufgabe abgehakt hat. Wer einspringt, wenn jemand abgeben musste oder eine Aufgabe lange wartet, bekommt 10 Punkte extra. Die Rangliste beginnt jeden Monat neu.</p>
+    ${histOk ? `<div class="chips">${lastMonths(6).map(m => `<button class="chip" data-month="${m}" aria-pressed="${m === rankMonth}">${esc(m === cur ? 'Dieser Monat' : monthName(m))}</button>`).join('')}</div>` : ''}
+    ${groupsN.length ? groupsN.map(g => {
       const rs = rows.filter(r => r.group_name === g);
       return `<div class="card"><h2>Familie ${esc(g)}</h2>${rs.map((r, i) => `<div class="rank ${r.profile_id === me.id ? 'me' : ''}"><span class="pos ${i === 0 && +r.points > 0 ? 'g1' : ''}">${i + 1}</span>
         <span class="grow"><b>${esc(r.display_name)}</b><br><small class="muted">${r.done} erledigt</small></span><b>${r.points}</b></div>`).join('')}</div>`;
     }).join('') : `<div class="card empty">Du bist noch keiner Familie zugeordnet. Das macht der Admin.</div>`}
+    ${setting('rewards_on') && (rewards.length || pending.length) ? `<div class="card stack"><div class="row between"><h2>Belohnungen</h2><span class="pill gold">${balance} Punkte frei</span></div>
+      <p class="muted">Die Belohnungen legen Oma und Opa fest. Beim Einlösen werden die Punkte abgezogen, die Rangliste bleibt gleich.</p>
+      ${rewards.map(w => `<div class="reward"><div class="grow"><b>${esc(w.title)}</b><br><small class="muted">${w.points} Punkte</small>
+        <div class="track"><i style="width:${Math.min(100, Math.round(balance / w.points * 100))}%"></i></div></div>
+        <button class="btn small ${balance >= w.points ? 'ok' : 'ghost'}" data-claim="${w.id}" ${balance >= w.points ? '' : 'disabled'}>Einlösen</button></div>`).join('')}
+      ${pending.map(c => `<p class="pill warn">Angefragt: ${esc(c.title)}</p>`).join('')}</div>` : ''}
+    ${setting('cards_on') ? `<div class="card stack"><div class="row between"><h2>Sammelalbum</h2><span class="pill">${own.length} von ${CARDS.length}</span></div>
+      <div class="album">${CARDS.map(c => own.includes(c[0]) ? `<div class="cd">${cardArt(c)}${drops.filter(d => d.card === c[0]).length > 1 ? `<span class="pill">${drops.filter(d => d.card === c[0]).length}×</span>` : ''}</div>` : `<div class="cd off"><span>?</span></div>`).join('')}</div>
+      <p class="muted">Jede abgehakte Aufgabe mit Punkten bringt eine Karte. Der Goldene Butler ist selten.</p></div>` : ''}
+    <div class="card stack"><h2>Abzeichen</h2><div class="badges">${BADGES.map(([k, n, d, ok, ic]) => `<div class="badge ${ok(st) ? '' : 'off'}" title="${esc(d)}"><span>${ic}</span><b>${esc(n)}</b><small>${esc(d)}</small></div>`).join('')}</div></div>
   </div></main>` + tabs('rangliste');
   bindHeader();
+  const fresh = drops.filter(d => !d.seen);
+  if (fresh.length) {
+    const c = CARDS.find(x => x[0] === fresh[fresh.length - 1].card);
+    rpc('cards_seen').catch(() => { });
+    if (c) { confetti(); dialog(`<form method="dialog"><div class="db center-text"><h2>${fresh.length > 1 ? fresh.length + ' neue Sammelkarten!' : 'Neue Sammelkarte!'}</h2><div class="cd big">${cardArt(c)}</div></div><div class="df"><button class="btn wide">In mein Album</button></div></form>`); }
+  }
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.month) { rankMonth = b.dataset.month; return route(true); }
+      if (b.dataset.claim) {
+        const w = rewards.find(x => x.id === +b.dataset.claim);
+        if (!(await ask(w.title + ' einlösen?', `Dafür werden ${w.points} Punkte abgezogen. Oma und Opa bekommen Bescheid.`, 'Einlösen', 'Abbrechen'))) return;
+        await rpc('claim_reward', { p_reward: w.id }); confetti(); toast('Angefragt! Oma und Opa melden sich.'); return route(true);
+      }
+    } catch (err) { fail(err); }
+  };
 }
 
 /* ---------- Profil, Push, Gerät ---------- */
@@ -727,16 +894,24 @@ async function renderProfile() {
       ${pushState === 'off' ? `<button class="btn" data-act="push-on">${IC.bell} Benachrichtigungen einschalten</button>` : ''}
       ${pushState === 'on' ? `<div class="row"><button class="btn sec" data-act="push-test">Test schicken</button><button class="btn ghost" data-act="push-off">Ausschalten</button></div>` : ''}
     </div>
+    <div class="card stack"><h2>Ton bei neuen Meldungen</h2>
+      <p class="muted">Gilt nur auf diesem Gerät und nur, solange der Butler geöffnet ist. Benachrichtigungen bei geschlossener App benutzen immer den Ton des Handys (einstellbar in den Handy-Einstellungen).</p>
+      <div class="chips" data-group="snd">${Object.entries(SOUNDS).map(([k, [l]]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === soundChoice()}">${l}</button>`).join('')}</div>
+      <button class="btn ghost small" data-act="snd-test" style="align-self:flex-start">${IC.sound} Probehören</button></div>
+    ${isParent() && setting('rewards_on') ? `<div class="card stack"><h2>Belohnungen für die Enkel</h2><p class="muted">Hier legen Sie fest, was es für gesammelte Punkte gibt, zum Beispiel einen Pfannkuchen-Abend.</p><a class="btn sec" href="#/belohnungen">${IC.gift} Belohnungen einstellen</a></div>` : ''}
     <div class="card stack"><h2>Dieses Gerät</h2>
       <p class="muted">Angemeldet: ${accounts().map(a => esc(a.username)).join(', ')}</p>
       <div class="row"><a class="btn sec" href="#/login/weitere">Weitere Person anmelden</a>${accounts().length > 1 ? `<a class="btn sec" href="#/wer">Person wechseln</a>` : ''}
       <button class="btn ghost" data-act="logout">${esc(me.display_name)} abmelden</button></div></div>
-    <p class="muted" style="text-align:center">Butler · Version 2</p>
+    <p class="muted" style="text-align:center">Butler · Version 4</p>
   </div></main>` + (isParent() ? '' : tabs('profil'));
   bindHeader();
   app().onclick = async e => {
+    const c = e.target.closest('[data-group=snd] .chip');
+    if (c) { store.set(SOUND_KEY, c.dataset.v); c.parentElement.querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === c)); playSound(c.dataset.v); return; }
     const b = e.target.closest('[data-act]'); if (!b) return;
     try {
+      if (b.dataset.act === 'snd-test') return playSound(soundChoice(), true);
       if (b.dataset.act === 'logout') return logout();
       if (b.dataset.act === 'push-on') { await subscribePush(); toast('Eingeschaltet.'); return route(true); }
       if (b.dataset.act === 'push-off') { await unsubscribePush(); toast('Ausgeschaltet.'); return route(true); }
@@ -798,13 +973,28 @@ async function renderAdmin(section) {
   if (section === 'push') return adminPush();
   if (section === 'aufgaben') return adminRequests();
   if (section === 'medikamente') return adminMeds();
-  app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:760px"><div class="tiles">
+  if (section === 'kacheln') return adminTiles();
+  if (section === 'statistik') return adminStats();
+  if (section === 'spiel') return adminGame();
+  if (section === 'abfall') return adminWaste();
+  if (section === 'wiederkehrend') return adminRecurring();
+  if (section === 'ha') return adminHA();
+  app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:900px"><div class="tiles">
     <a class="tile" href="#/admin/benutzer"><span class="ic">${IC.besuch}</span><b>Benutzer und Familien</b><span>Anlegen, Passwort, Führerschein, Gruppen</span></a>
+    <a class="tile" href="#/admin/kacheln"><span class="ic">${IC.grid}</span><b>Kacheln und Felder</b><span>Was Oma und Opa sehen, Führerschein, Punkte</span></a>
+    <a class="tile" href="#/admin/statistik"><span class="ic">${IC.chart}</span><b>Statistik</b><span>Wer hat was erledigt, pro Monat</span></a>
+    <a class="tile" href="#/admin/spiel"><span class="ic">${IC.gift}</span><b>Punkte und Belohnungen</b><span>Rangliste, Sammelkarten, Belohnungen</span></a>
+    <a class="tile" href="#/admin/wiederkehrend"><span class="ic">${IC.repeat}</span><b>Wiederkehrende Aufgaben</b><span>z. B. Rasen mähen alle 2 Wochen</span></a>
+    <a class="tile" href="#/admin/abfall"><span class="ic">${IC.trash}</span><b>Abfallkalender</b><span>Abholtage und Erinnerung</span></a>
+    <a class="tile" href="#/nummern"><span class="ic">${IC.phone}</span><b>Wichtige Nummern</b><span>Für Oma und Opa zum Antippen</span></a>
+    <a class="tile" href="#/dokumente"><span class="ic">${IC.doc}</span><b>Dokumente</b><span>Unterlagen hochladen</span></a>
+    <a class="tile" href="#/fotos"><span class="ic">${IC.cam}</span><b>Fotowand</b><span>Bilder für Oma und Opa</span></a>
     <a class="tile" href="#/admin/produkte"><span class="ic">${IC.einkauf}</span><b>Produkte und Fotos</b><span>Fotos aus Open Food Facts, neue Produkte</span></a>
     <a class="tile" href="#/admin/aufgaben"><span class="ic">${IC.doc}</span><b>Alle Aufgaben</b><span>Auch erledigte und zurückgezogene</span></a>
     <a class="tile" href="#/admin/medikamente"><span class="ic">${IC.pill}</span><b>Medikamente</b><span>Uhrzeiten für Oma und Opa, heute genommen?</span></a>
     <a class="tile" href="#/termine"><span class="ic">${IC.cal}</span><b>Termine</b><span>Arzttermine eintragen, Fahrdienst</span></a>
     <a class="tile" href="#/admin/push"><span class="ic">${IC.bell}</span><b>Benachrichtigungen</b><span>Einmalig einrichten</span></a>
+    <a class="tile" href="#/admin/ha"><span class="ic">${IC.home}</span><b>Home Assistant</b><span>Anzeige im Smart Home</span></a>
   </div></main>` + tabs('admin');
   bindHeader();
 }
@@ -1157,19 +1347,20 @@ async function renderAppointments() {
     try { await rpc('cancel_appointment', { p_id: a.id }); toast('Abgesagt.'); route(true); } catch (err) { fail(err); }
   };
 }
-async function renderNewAppointment() {
+async function renderNewAppointment(forId) {
   const parents = Object.values(cache.people).filter(p => p.role === 'eltern' && p.active);
-  const who = isParent() ? me.id : parents[0]?.id || me.id;
+  const TF = tileOf('termine')?.fields || {};
+  const who = isParent() ? me.id : parents.find(p => p.id === forId)?.id || parents[0]?.id || me.id;
   const choices = isParent() ? parents : [...parents, ...(parents.some(p => p.id === me.id) ? [] : [me])];
-  app().innerHTML = header('Neuer Termin', '#/termine') + `<main class="wrap" style="max-width:720px"><form class="card" id="af">
+  app().innerHTML = header('Neuer Termin', forId ? '#/auftrag/' + forId : '#/termine') + `<main class="wrap" style="max-width:720px"><form class="card" id="af">
     <div class="row"><span class="tile" style="min-height:0;padding:0;border:0;box-shadow:none"><span class="ic">${IC.cal}</span></span><div><h1>Neuer Termin</h1><p class="muted">Arzt, Friseur oder anderes</p></div></div>
     ${choices.length > 1 ? `<label class="f">Für wen?</label><div class="chips" data-group="who">${choices.map(p => `<button type="button" class="chip" data-v="${p.id}" aria-pressed="${p.id === who}">${esc(p.display_name)}</button>`).join('')}</div>` : ''}
     <label class="f">Was für ein Termin?</label><div class="chips" data-group="kind">${APPT_KINDS.map(k => `<button type="button" class="chip" data-v="${esc(k)}" aria-pressed="false">${esc(k)}</button>`).join('')}</div>
     <label class="f" for="at">Genauer (freiwillig)</label><input class="in-f" id="at" maxlength="100" placeholder="z. B. Dr. Müller, Kontrolle">
     <label class="f" for="ap">Wo?</label><input class="in-f" id="ap" maxlength="140" placeholder="z. B. Hauptstraße 5, Borghorst">
     <label class="f" for="ad">Wann ist der Termin?</label><div class="row"><input class="in-f grow" type="date" id="ad" required min="${todayKey()}"><input class="in-f" style="width:140px" type="time" id="ah" required value="10:00"></div>
-    <label class="check" style="margin-top:16px"><input type="checkbox" id="ar"> Fahrdienst nötig (jemand soll fahren)</label>
-    <div id="rideBox" style="display:none"><label class="f" for="adep">Abfahrt um</label><input class="in-f" style="width:140px" type="time" id="adep" value="09:30">${targetField()}</div>
+    ${TF.ride !== false ? `<label class="check" style="margin-top:16px"><input type="checkbox" id="ar"> Fahrdienst nötig (jemand soll fahren)</label>
+    <div id="rideBox" style="display:none"><label class="f" for="adep">Abfahrt um</label><input class="in-f" style="width:140px" type="time" id="adep" value="09:30">${TF.target !== false ? targetField() : ''}</div>` : '<input type="checkbox" id="ar" hidden>'}
     <label class="f" for="an">Hinweise (freiwillig)</label><textarea class="in-f" id="an" maxlength="1000" placeholder="z. B. Versichertenkarte mitnehmen"></textarea>
     <button class="btn wide" style="margin-top:20px">Termin speichern</button></form></main>`;
   bindHeader();
@@ -1196,6 +1387,742 @@ async function renderNewAppointment() {
       toast(ar.checked ? 'Gespeichert. Die Fahrer werden gefragt.' : 'Termin gespeichert.');
       location.hash = '#/termine';
     } catch (err) { fail(err); f.querySelector('button.btn').disabled = false; }
+  };
+}
+
+/* =====================================================================
+   Version 4
+   ===================================================================== */
+
+/* ---------- Dateien (Fotos, Dokumente, Sprachnachrichten) ---------- */
+const urlCache = {};
+async function signedUrl(path) {
+  const c = urlCache[path];
+  if (c && c.until > Date.now()) return c.url;
+  const { data, error } = await sb.storage.from('butler').createSignedUrl(path, 3600);
+  if (error) throw error;
+  urlCache[path] = { url: data.signedUrl, until: Date.now() + 50 * 60e3 };
+  return data.signedUrl;
+}
+async function signedUrls(paths) {
+  const need = paths.filter(p => !(urlCache[p]?.until > Date.now()));
+  if (need.length) {
+    const { data, error } = await sb.storage.from('butler').createSignedUrls(need, 3600);
+    if (error) throw error;
+    (data || []).forEach(d => { if (d.signedUrl) urlCache[d.path] = { url: d.signedUrl, until: Date.now() + 50 * 60e3 }; });
+  }
+  return Object.fromEntries(paths.map(p => [p, urlCache[p]?.url || '']));
+}
+async function uploadFile(path, blob, type) {
+  const { error } = await sb.storage.from('butler').upload(path, blob, { contentType: type || blob.type || 'application/octet-stream', upsert: false });
+  if (error) throw error;
+  return path;
+}
+const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+async function uploadVoice(blob) {
+  const ext = /mp4|m4a|aac/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
+  return uploadFile(`voice/${me.id}/${rid()}.${ext}`, blob, blob.type || 'audio/mp4');
+}
+// Fotos vor dem Hochladen verkleinern (schneller und spart Speicher)
+function shrinkImage(file, max = 1600) {
+  return new Promise((res, rej) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u);
+      c.toBlob(b => b ? res(b) : rej(new Error('Bild konnte nicht gelesen werden')), 'image/jpeg', .85);
+    };
+    img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('Dieses Bild kann der Browser nicht öffnen. Bitte ein JPG oder PNG wählen.')); };
+    img.src = u;
+  });
+}
+
+/* ---------- Sprachnachricht mit Abschrift ---------- */
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+function voiceBox() {
+  if (!navigator.mediaDevices?.getUserMedia && !SpeechRec) return '';
+  return `<div class="voice"><button type="button" class="btn sec" data-voice>${IC.mic} Sprechen statt tippen</button>
+    <span class="muted" id="vst">${SpeechRec ? 'Ihre Worte werden mitgeschrieben.' : 'Ihre Nachricht wird aufgenommen.'}</span>
+    <audio id="vau" controls hidden style="width:100%"></audio></div>`;
+}
+function bindVoice(root, target) {
+  const b = root.querySelector('[data-voice]'); if (!b) return null;
+  const st = { on: false, blob: null, mr: null, rec: null, stream: null, chunks: [] };
+  const label = root.querySelector('#vst');
+  st.stop = () => new Promise(res => {
+    st.on = false;
+    b.innerHTML = IC.mic + ' Noch einmal sprechen'; b.classList.remove('red');
+    try { st.rec?.stop(); } catch { }
+    if (st.mr && st.mr.state !== 'inactive') { st.mr.onstop = () => { finish(); res(); }; st.mr.stop(); } else { finish(); res(); }
+  });
+  function finish() {
+    st.stream?.getTracks().forEach(t => t.stop());
+    if (st.chunks.length) {
+      st.blob = new Blob(st.chunks, { type: st.mr?.mimeType || 'audio/mp4' });
+      const a = root.querySelector('#vau'); a.src = URL.createObjectURL(st.blob); a.hidden = false;
+      label.textContent = 'Aufnahme fertig. Sie wird mitgeschickt.';
+    } else label.textContent = target.value ? 'Fertig. Bitte kurz prüfen, ob alles stimmt.' : '';
+  }
+  b.onclick = async () => {
+    if (st.on) return st.stop();
+    st.on = true; st.chunks = []; st.blob = null;
+    b.innerHTML = IC.mic + ' Fertig gesprochen'; b.classList.add('red');
+    label.textContent = 'Ich höre zu …';
+    try {
+      st.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
+      st.mr = new MediaRecorder(st.stream, type ? { mimeType: type } : undefined);
+      st.mr.ondataavailable = e => { if (e.data.size) st.chunks.push(e.data); };
+      st.mr.start(1000);
+    } catch (e) { console.warn('Aufnahme', e); st.mr = null; }
+    if (SpeechRec) {
+      try {
+        const r = st.rec = new SpeechRec();
+        r.lang = 'de-DE'; r.continuous = true; r.interimResults = false;
+        r.onresult = e => {
+          const txt = [...e.results].slice(e.resultIndex).filter(x => x.isFinal).map(x => x[0].transcript).join(' ').trim();
+          if (txt) target.value = (target.value.trim() ? target.value.trim() + ' ' : '') + txt;
+        };
+        r.onerror = ev => console.warn('Spracherkennung', ev.error);
+        r.start();
+      } catch (e) { st.rec = null; }
+    }
+    if (!st.mr && !st.rec) { st.on = false; b.innerHTML = IC.mic + ' Sprechen statt tippen'; b.classList.remove('red'); toast('Das Mikrofon ist nicht erlaubt. Bitte in den Einstellungen des Geräts erlauben.', true); }
+  };
+  return st;
+}
+
+/* ---------- Töne (nur solange die App offen ist) ---------- */
+const SOUND_KEY = 'butler-sound';
+const SOUNDS = {
+  glocke: ['Glocke', [[880, 0, .5], [1320, .02, .5]]],
+  gong: ['Gong', [[392, 0, 1.4], [523, .25, 1.4]]],
+  pling: ['Pling', [[1568, 0, .18], [2093, .14, .3]]],
+  melodie: ['Melodie', [[659, 0, .2], [784, .2, .2], [988, .4, .35]]],
+  aus: ['Kein Ton', []]
+};
+const soundChoice = () => store.get(SOUND_KEY, 'glocke');
+let audioCtx = null;
+function playSound(kind, force) {
+  const notes = SOUNDS[kind]?.[1] || [];
+  if (!notes.length) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t0 = audioCtx.currentTime + .02;
+    notes.forEach(([f, at, dur]) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t0 + at); g.gain.linearRampToValueAtTime(.35, t0 + at + .02); g.gain.exponentialRampToValueAtTime(.001, t0 + at + dur);
+      o.connect(g).connect(audioCtx.destination); o.start(t0 + at); o.stop(t0 + at + dur + .05);
+    });
+  } catch (e) { if (force) toast('Ton geht auf diesem Gerät nicht.', true); }
+}
+// iPhone/iPad: Ton erst nach dem ersten Tippen erlaubt
+document.addEventListener('pointerdown', () => { if (!audioCtx) try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch { } }, { once: true });
+function soundFor(ev) {
+  if (!me || document.hidden) return;
+  const n = ev.new || {}, o = ev.old || {};
+  if (!n.id || n.status === o.status && ev.eventType !== 'INSERT') return;
+  const kind = soundChoice();
+  if (isParent()) {
+    if (['uebernommen', 'gemeldet'].includes(n.status) && n.status !== o.status) playSound(kind);
+  } else if (n.status === 'offen' && n.created_by !== me.id && n.entered_by !== me.id && (n.type === 'notfall' || isForMe(n))) {
+    playSound(kind);
+    if (n.type === 'notfall') { setTimeout(() => playSound(kind), 900); setTimeout(() => playSound(kind), 1800); }
+  } else if (n.status === 'gemeldet' && (n.created_by === me.id || n.entered_by === me.id)) playSound(kind);
+}
+
+/* ---------- Wetter (Open-Meteo, ohne Schlüssel) ---------- */
+const WX = [[0, '☀️', 'Sonnig'], [1, '🌤️', 'Meist sonnig'], [2, '⛅', 'Teils bewölkt'], [3, '☁️', 'Bewölkt'], [45, '🌫️', 'Nebel'], [48, '🌫️', 'Nebel mit Reif'],
+  [51, '🌦️', 'Nieselregen'], [53, '🌦️', 'Nieselregen'], [55, '🌧️', 'Starker Niesel'], [56, '🌧️', 'Gefrierender Niesel'], [57, '🌧️', 'Gefrierender Niesel'],
+  [61, '🌦️', 'Leichter Regen'], [63, '🌧️', 'Regen'], [65, '🌧️', 'Starker Regen'], [66, '🌧️', 'Eisregen – Vorsicht, glatt!'], [67, '🌧️', 'Eisregen – Vorsicht, glatt!'],
+  [71, '🌨️', 'Leichter Schnee'], [73, '🌨️', 'Schnee'], [75, '❄️', 'Starker Schnee'], [77, '🌨️', 'Schneegriesel'], [80, '🌦️', 'Regenschauer'], [81, '🌧️', 'Regenschauer'],
+  [82, '⛈️', 'Heftige Schauer'], [85, '🌨️', 'Schneeschauer'], [86, '❄️', 'Schneeschauer'], [95, '⛈️', 'Gewitter'], [96, '⛈️', 'Gewitter mit Hagel'], [99, '⛈️', 'Gewitter mit Hagel']];
+const wxOf = c => WX.find(w => w[0] === c) || WX.findLast(w => w[0] <= c) || WX[0];
+let wxCache = null;
+async function loadWeather(el) {
+  if (!el) return;
+  const { lat, lon, place } = el.dataset;
+  try {
+    if (!wxCache || wxCache.key !== lat + lon || wxCache.until < Date.now()) {
+      const u = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Europe%2FBerlin&forecast_days=3`;
+      const j = await (await fetch(u)).json();
+      wxCache = { key: lat + lon, until: Date.now() + 30 * 60e3, j };
+    }
+    const j = wxCache.j, c = j.current, d = j.daily;
+    const [, emo, txt] = wxOf(c.weather_code);
+    const days = d.time.map((t, i) => ({ t, code: d.weather_code[i], max: Math.round(d.temperature_2m_max[i]), min: Math.round(d.temperature_2m_min[i]), rain: d.precipitation_probability_max[i] }));
+    const tip = c.temperature_2m <= 1 ? 'Draußen kann es glatt sein.' : days[0].rain >= 60 ? 'Heute an den Regenschirm denken.' : c.temperature_2m >= 28 ? 'Heute viel trinken!' : '';
+    el.innerHTML = `<div class="wxnow"><span class="wxe" aria-hidden="true">${emo}</span><div><b class="wxt">${Math.round(c.temperature_2m)}°</b><div>${esc(txt)}${place ? ' in ' + esc(place) : ''}</div>
+      <small class="muted">Heute ${days[0].min}° bis ${days[0].max}°, Regen ${days[0].rain ?? 0} %</small></div></div>
+      ${tip ? `<p class="wxtip">${esc(tip)}</p>` : ''}
+      <div class="wxdays">${days.slice(1).map(x => `<span>${esc(new Date(x.t + 'T12:00').toLocaleDateString('de-DE', { weekday: 'long' }))} ${wxOf(x.code)[1]} ${x.min}°/${x.max}°</span>`).join('')}</div>`;
+  } catch (e) { el.innerHTML = '<span class="muted">Das Wetter ist gerade nicht abrufbar.</span>'; }
+}
+
+/* ---------- Abfallkalender ---------- */
+async function nextWaste(days = 1, from = todayKey()) {
+  const [bins, dates] = await Promise.all([q(sb.from('waste_bins').select('*').eq('active', true).order('sort')), q(sb.from('waste_dates').select('*').gte('day', from).order('day').limit(200))]);
+  const byDay = {};
+  dates.forEach(d => { const b = bins.find(x => x.id === d.bin_id); if (b) (byDay[d.day] ||= []).push(b); });
+  return Object.entries(byDay).slice(0, days).map(([day, bs]) => ({ day, bins: bs }));
+}
+async function renderWaste() {
+  const list = await nextWaste(12);
+  const t = tileOf('abfall');
+  app().innerHTML = header('Abfallkalender', isParent() ? '#/' : isAdmin() ? '#/admin' : '#/') + `<main class="wrap" style="max-width:720px"><div class="stack">
+    <h1>Wann wird abgeholt?</h1>
+    <p class="muted">Am Abend vorher${t?.fields?.remind ? ' um ' + esc(t.fields.remind) + ' Uhr' : ''} kommt eine Erinnerung.</p>
+    ${list.length ? list.map((w, i) => `<div class="card wasteday ${i === 0 ? 'next' : ''}"><b>${esc(fmtDay(w.day + 'T12:00'))}</b><span class="muted">${esc(new Date(w.day + 'T12:00').toLocaleDateString('de-DE'))}</span>
+      <div class="bins">${w.bins.map(b => `<span class="bin" style="--c:${esc(b.color)}">${esc(b.name)}</span>`).join('')}</div></div>`).join('')
+      : `<div class="card empty">Noch keine Abholtermine eingetragen.${isAdmin() ? ' <a href="#/admin/abfall">Jetzt eintragen</a>' : ' Das macht der Admin.'}</div>`}
+    ${isAdmin() ? `<a class="btn sec" href="#/admin/abfall">Termine bearbeiten</a>` : ''}
+  </div></main>` + (isParent() ? '' : tabs(isAdmin() ? 'admin' : 'offen'));
+  bindHeader();
+}
+
+/* ---------- Wichtige Nummern ---------- */
+async function renderContacts() {
+  const rows = await q(sb.from('contacts').select('*').order('sort').order('name'));
+  const edit = isAdmin() || isParent();
+  const fam = Object.values(cache.people).filter(p => p.active && p.phone && p.id !== me.id);
+  app().innerHTML = header('Wichtige Nummern', isParent() ? '#/' : isAdmin() ? '#/admin' : '#/') + `<main class="wrap" style="max-width:720px"><div class="stack">
+    <div class="row between"><h1>Wichtige Nummern</h1>${edit ? `<button class="btn" data-new>Neue Nummer</button>` : ''}</div>
+    <div class="list">${rows.map(c => `<div class="card contact">
+      <div class="grow"><b>${esc(c.name)}</b>${c.info ? `<br><small class="muted">${esc(c.info)}</small>` : ''}</div>
+      ${c.phone ? `<a class="btn ok" href="tel:${esc(c.phone.replace(/[^0-9+]/g, ''))}">${IC.phone} ${esc(c.phone)}</a>` : ''}
+      ${edit ? `<button class="iconbtn" data-edit="${c.id}" aria-label="Bearbeiten">${IC.gear}</button>` : ''}</div>`).join('') || '<div class="card empty">Noch keine Nummern.</div>'}</div>
+    ${fam.length ? `<h2 style="margin-top:24px">Familie und Helfer</h2><div class="list">${fam.map(p => `<div class="card contact"><div class="grow"><b>${esc(p.display_name)}</b></div>
+      <a class="btn sec" href="tel:${esc(p.phone.replace(/[^0-9+]/g, ''))}">${IC.phone} Anrufen</a></div>`).join('')}</div>` : ''}
+  </div></main>` + (isParent() ? '' : tabs(isAdmin() ? 'admin' : 'offen'));
+  bindHeader();
+  app().onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('new' in b.dataset) contactDialog(null);
+    if (b.dataset.edit) contactDialog(rows.find(c => c.id === +b.dataset.edit));
+  };
+}
+function contactDialog(c) {
+  const d = dialog(`<form method="dialog"><div class="db"><h2>${c ? 'Nummer ändern' : 'Neue Nummer'}</h2>
+    <label class="f" for="cn">Name</label><input class="in-f" id="cn" required maxlength="80" value="${esc(c?.name || '')}" placeholder="z. B. Hausarzt Dr. Müller">
+    <label class="f" for="ci">Hinweis (freiwillig)</label><input class="in-f" id="ci" maxlength="120" value="${esc(c?.info || '')}" placeholder="z. B. Sprechstunde Mo–Fr 8–12 Uhr">
+    <label class="f" for="cp">Telefonnummer</label><input class="in-f" id="cp" type="tel" maxlength="40" value="${esc(c?.phone || '')}">
+    <label class="f" for="cs">Reihenfolge (kleine Zahl = weiter oben)</label><input class="in-f" id="cs" type="number" value="${c?.sort ?? 100}">
+    ${c ? `<button type="button" class="btn red small" data-del style="margin-top:14px">Löschen</button>` : ''}</div>
+    <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`);
+  d.addEventListener('click', async e => {
+    if (!e.target.closest('[data-del]')) return;
+    if (!(await ask(c.name + ' löschen?', '', 'Löschen', 'Abbrechen', true))) return;
+    try { await q(sb.from('contacts').delete().eq('id', c.id)); d.close(); route(true); } catch (err) { fail(err); }
+  });
+  d.querySelector('form').addEventListener('submit', async e => {
+    if (e.submitter?.value !== '1') return;
+    e.preventDefault();
+    const row = { name: d.querySelector('#cn').value.trim(), info: d.querySelector('#ci').value.trim(), phone: d.querySelector('#cp').value.trim(), sort: +d.querySelector('#cs').value || 100 };
+    try { if (c) await q(sb.from('contacts').update(row).eq('id', c.id)); else await q(sb.from('contacts').insert(row)); d.close(); toast('Gespeichert.'); route(true); } catch (err) { fail(err); }
+  });
+}
+
+/* ---------- Dokumente ---------- */
+async function renderDocs() {
+  const rows = await q(sb.from('documents').select('*').order('created_at', { ascending: false }));
+  app().innerHTML = header('Dokumente', isParent() ? '#/' : isAdmin() ? '#/admin' : '#/') + `<main class="wrap" style="max-width:760px"><div class="stack">
+    <div class="row between"><h1>Dokumente</h1>${isAdmin() ? `<button class="btn" data-new>Hochladen</button>` : ''}</div>
+    ${isAdmin() ? `<p class="muted">Oma, Opa und der Admin sehen alle Dokumente. Helfer sehen nur die, bei denen „Auch für Helfer“ angehakt ist.</p>` : ''}
+    <div class="list">${rows.map(d => `<div class="card contact"><span class="ic docic">${IC.doc}</span><div class="grow"><b>${esc(d.title)}</b><br><small class="muted">${esc(fmtDate(d.created_at))}${d.size ? ' · ' + Math.max(1, Math.round(d.size / 1024)) + ' KB' : ''}${isAdmin() && d.for_helpers ? ' · auch für Helfer' : ''}</small></div>
+      <button class="btn sec" data-open="${d.id}">Öffnen</button>${isAdmin() ? `<button class="iconbtn" data-del="${d.id}" aria-label="Löschen">${IC.trash}</button>` : ''}</div>`).join('') || '<div class="card empty">Noch keine Dokumente.</div>'}</div>
+  </div></main>` + (isParent() ? '' : tabs(isAdmin() ? 'admin' : 'offen'));
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.open) { const d = rows.find(x => x.id === +b.dataset.open); const w = window.open('', '_blank'); const u = await signedUrl(d.path); if (w) w.location = u; else location.href = u; }
+      if (b.dataset.del) {
+        const d = rows.find(x => x.id === +b.dataset.del);
+        if (!(await ask(d.title + ' löschen?', 'Das Dokument ist danach weg.', 'Löschen', 'Abbrechen', true))) return;
+        await sb.storage.from('butler').remove([d.path]); await q(sb.from('documents').delete().eq('id', d.id)); route(true);
+      }
+      if ('new' in b.dataset) {
+        const d = dialog(`<form method="dialog"><div class="db"><h2>Dokument hochladen</h2>
+          <label class="f" for="df">Datei (PDF oder Foto, höchstens 15 MB)</label><input class="in-f" id="df" type="file" accept="application/pdf,image/*" required>
+          <label class="f" for="dt">Titel</label><input class="in-f" id="dt" required maxlength="120" placeholder="z. B. Versichertenkarte Oma">
+          <label class="check"><input type="checkbox" id="dh"> Auch für Helfer sichtbar</label></div>
+          <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Hochladen</button></div></form>`);
+        d.querySelector('#df').onchange = ev => { const f = ev.target.files[0]; if (f && !d.querySelector('#dt').value) d.querySelector('#dt').value = f.name.replace(/\.[^.]+$/, ''); };
+        d.querySelector('form').addEventListener('submit', async ev => {
+          if (ev.submitter?.value !== '1') return;
+          ev.preventDefault();
+          const f = d.querySelector('#df').files[0];
+          if (!f) return;
+          if (f.size > 15 * 1024 * 1024) return toast('Die Datei ist größer als 15 MB.', true);
+          ev.submitter.disabled = true;
+          try {
+            const ext = (f.name.match(/\.([a-z0-9]{1,5})$/i)?.[1] || 'bin').toLowerCase();
+            const path = await uploadFile(`docs/${rid()}.${ext}`, f, f.type);
+            await q(sb.from('documents').insert({ title: d.querySelector('#dt').value.trim(), path, mime: f.type, size: f.size, for_helpers: d.querySelector('#dh').checked }));
+            d.close(); toast('Hochgeladen.'); route(true);
+          } catch (err) { fail(err); ev.submitter.disabled = false; }
+        });
+      }
+    } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Fotowand und Diashow ---------- */
+async function latestPhoto() {
+  const rows = await q(sb.from('photos').select('*').order('created_at', { ascending: false }).limit(1));
+  if (!rows.length) return null;
+  try { return { ...rows[0], url: await signedUrl(rows[0].path) }; } catch { return null; }
+}
+async function renderPhotos() {
+  const rows = await q(sb.from('photos').select('*').order('created_at', { ascending: false }).limit(120));
+  const urls = rows.length ? await signedUrls(rows.map(r => r.path)).catch(() => ({})) : {};
+  const canDel = r => r.created_by === me.id || isAdmin() || isParent();
+  app().innerHTML = header('Fotowand', isParent() ? '#/' : isAdmin() ? '#/admin' : '#/') + `<main class="wrap"><div class="stack">
+    <div class="row between"><h1>Fotowand</h1><div class="row">${rows.length ? `<a class="btn sec" href="#/diashow">${IC.play} Diashow</a>` : ''}<button class="btn" data-up>${IC.cam} Foto teilen</button></div></div>
+    ${!isParent() ? `<p class="muted">Fotos hier sehen Oma und Opa auf ihrer Startseite und in der Diashow.${setting('points_only_grandkids') ? '' : ''}</p>` : ''}
+    <div class="photos">${rows.map(r => `<figure class="ph"><img src="${esc(urls[r.path] || '')}" alt="${esc(r.caption)}" loading="lazy" data-big="${r.id}">
+      <figcaption>${r.caption ? esc(r.caption) + '<br>' : ''}<small class="muted">${esc(name(r.created_by))}, ${ago(r.created_at)}</small>${canDel(r) ? `<button class="iconbtn" data-del="${r.id}" aria-label="Foto löschen">${IC.trash}</button>` : ''}</figcaption></figure>`).join('') || `<div class="card empty"><span class="fig">${BUTLER}</span>Noch keine Fotos. ${isParent() ? 'Die Familie kann hier Bilder teilen.' : 'Mach den Anfang!'}</div>`}</div>
+  </div></main>` + (isParent() ? '' : tabs(isAdmin() ? 'admin' : 'offen'));
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button, [data-big]'); if (!b) return;
+    try {
+      if (b.dataset.big) { const i = rows.findIndex(r => r.id === +b.dataset.big); location.hash = '#/diashow/' + i; return; }
+      if (b.dataset.del) {
+        const r = rows.find(x => x.id === +b.dataset.del);
+        if (!(await ask('Foto löschen?', '', 'Löschen', 'Abbrechen', true))) return;
+        await q(sb.from('photos').delete().eq('id', r.id)); sb.storage.from('butler').remove([r.path]).catch(() => { }); route(true);
+      }
+      if ('up' in b.dataset) photoDialog();
+    } catch (err) { fail(err); }
+  };
+}
+function photoDialog() {
+  const d = dialog(`<form method="dialog"><div class="db"><h2>Foto teilen</h2>
+    <label class="f" for="pf">Foto auswählen oder aufnehmen</label><input class="in-f" id="pf" type="file" accept="image/*" required>
+    <img id="pv" alt="" style="display:none;width:100%;border-radius:14px;margin-top:10px">
+    <label class="f" for="pc">Ein Satz dazu (freiwillig)</label><input class="in-f" id="pc" maxlength="200" placeholder="z. B. Mia beim Reiten"></div>
+    <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Teilen</button></div></form>`);
+  let blob = null;
+  d.querySelector('#pf').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    try { blob = await shrinkImage(f); const pv = d.querySelector('#pv'); pv.src = URL.createObjectURL(blob); pv.style.display = ''; } catch (err) { fail(err); }
+  };
+  d.querySelector('form').addEventListener('submit', async ev => {
+    if (ev.submitter?.value !== '1') return;
+    ev.preventDefault();
+    if (!blob) return toast('Bitte erst ein Foto auswählen.', true);
+    ev.submitter.disabled = true;
+    try {
+      const path = await uploadFile(`fotos/${me.id}/${rid()}.jpg`, blob, 'image/jpeg');
+      await rpc('add_photo', { p_path: path, p_caption: d.querySelector('#pc').value.trim() });
+      d.close(); confetti(); toast(isParent() ? 'Geteilt.' : 'Geteilt! Oma und Opa freuen sich.'); route(true);
+    } catch (err) { fail(err); ev.submitter.disabled = false; }
+  });
+}
+let slideTimer = null;
+async function renderSlideshow() {
+  const start = +(location.hash.split('/')[2] || 0);
+  const rows = await q(sb.from('photos').select('*').order('created_at', { ascending: false }).limit(120));
+  if (!rows.length) { location.hash = '#/fotos'; return; }
+  const urls = await signedUrls(rows.map(r => r.path));
+  let i = Math.min(Math.max(0, start), rows.length - 1);
+  app().innerHTML = `<div class="slides" role="dialog" aria-label="Diashow"><img id="si" alt=""><div class="cap" id="sc"></div>
+    <button class="sbtn prev" data-s="-1" aria-label="Vorheriges Foto">‹</button><button class="sbtn next" data-s="1" aria-label="Nächstes Foto">›</button>
+    <a class="sbtn close" href="#/fotos" aria-label="Diashow beenden">×</a></div>`;
+  const show = () => {
+    const r = rows[i]; $('#si').src = urls[r.path];
+    $('#sc').innerHTML = `${r.caption ? esc(r.caption) + ' · ' : ''}${esc(name(r.created_by))}`;
+  };
+  show();
+  clearInterval(slideTimer);
+  slideTimer = setInterval(() => { if (!$('.slides')) return clearInterval(slideTimer); i = (i + 1) % rows.length; show(); }, 8000);
+  app().onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; i = (i + +b.dataset.s + rows.length) % rows.length; show(); };
+  try { await (document.documentElement.requestFullscreen?.() || Promise.resolve()); } catch { }
+  try { await navigator.wakeLock?.request('screen'); } catch { }
+}
+
+/* ---------- Belohnungen (Oma/Opa und Admin) ---------- */
+async function renderRewards() {
+  if (!(isParent() || isAdmin())) { location.hash = '#/rangliste'; return; }
+  const [rows, claims] = await Promise.all([q(sb.from('rewards').select('*').order('sort').order('points')), q(sb.from('reward_claims').select('*').order('created_at', { ascending: false }).limit(30))]);
+  app().innerHTML = header('Belohnungen', isParent() ? '#/profil' : '#/admin/spiel') + `<main class="wrap" style="max-width:720px"><div class="stack">
+    <div class="row between"><h1>Belohnungen</h1><button class="btn" data-new>Neue Belohnung</button></div>
+    ${!setting('rewards_on') ? `<div class="card forbox">Belohnungen sind im Moment ausgeschaltet${isAdmin() ? ' (unter „Punkte und Belohnungen“)' : ''}.</div>` : ''}
+    <p class="muted">Für gesammelte Punkte können sich die Enkel etwas aussuchen. Zum Vergleich: ein Einkauf bringt ${tileOf('einkauf')?.points ?? 30} Punkte, eine Fahrt ${tileOf('fahrt')?.points ?? 40} Punkte.</p>
+    <div class="list">${rows.map(w => `<button class="card reward" data-edit="${w.id}" style="text-align:left;width:100%;${w.active ? '' : 'opacity:.5'}"><span class="ic">${IC.gift}</span>
+      <div class="grow"><b>${esc(w.title)}</b><br><small class="muted">${w.points} Punkte${w.active ? '' : ' · ausgeschaltet'}</small></div></button>`).join('') || '<div class="card empty">Noch keine Belohnungen.</div>'}</div>
+    ${claims.length ? `<h2 style="margin-top:20px">Eingelöst</h2><div class="list">${claims.map(c => `<div class="card contact"><div class="grow"><b>${esc(name(c.profile_id))}: ${esc(c.title)}</b><br><small class="muted">${ago(c.created_at)} · ${c.status === 'angefragt' ? 'wartet' : c.status === 'eingeloest' ? 'eingelöst' : 'abgelehnt'}</small></div>
+      ${c.status === 'angefragt' ? `<button class="btn ok small" data-claim="${c.id}" data-ok="1">Eingelöst</button><button class="btn ghost small" data-claim="${c.id}" data-ok="0">Ablehnen</button>` : ''}</div>`).join('')}</div>` : ''}
+  </div></main>` + (isParent() ? '' : tabs('admin'));
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.claim) { await rpc('settle_claim', { p_id: +b.dataset.claim, p_ok: b.dataset.ok === '1' }); return route(true); }
+      const w = b.dataset.edit ? rows.find(x => x.id === +b.dataset.edit) : 'new' in b.dataset ? { title: '', points: 300, active: true, sort: 100 } : null;
+      if (!w) return;
+      const d = dialog(`<form method="dialog"><div class="db"><h2>${w.id ? 'Belohnung ändern' : 'Neue Belohnung'}</h2>
+        <label class="f" for="wt">Was gibt es?</label><input class="in-f" id="wt" required maxlength="80" value="${esc(w.title)}" placeholder="z. B. Pfannkuchen-Abend bei Oma">
+        <label class="f" for="wp">Wie viele Punkte?</label><input class="in-f" id="wp" type="number" min="10" max="100000" step="10" required value="${w.points}">
+        <label class="check"><input type="checkbox" id="wa" ${w.active ? 'checked' : ''}> Eingeschaltet</label>
+        ${w.id ? `<button type="button" class="btn red small" data-del style="margin-top:12px">Löschen</button>` : ''}</div>
+        <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`);
+      d.addEventListener('click', async ev => {
+        if (!ev.target.closest('[data-del]')) return;
+        if (!(await ask(w.title + ' löschen?', '', 'Löschen', 'Abbrechen', true))) return;
+        try { await q(sb.from('rewards').delete().eq('id', w.id)); d.close(); route(true); } catch (err) { fail(err); }
+      });
+      d.querySelector('form').addEventListener('submit', async ev => {
+        if (ev.submitter?.value !== '1') return;
+        ev.preventDefault();
+        const row = { title: d.querySelector('#wt').value.trim(), points: Math.max(10, +d.querySelector('#wp').value || 10), active: d.querySelector('#wa').checked };
+        try { if (w.id) await q(sb.from('rewards').update(row).eq('id', w.id)); else await q(sb.from('rewards').insert(row)); d.close(); toast('Gespeichert.'); route(true); } catch (err) { fail(err); }
+      });
+    } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Admin: Kacheln und Felder ---------- */
+const KINDS = { anfrage: 'Anfrage', einkauf: 'Einkaufen', termine: 'Termine', notfall: 'Notfallknopf', medikamente: 'Medikamente', abfall: 'Abfallkalender', nummern: 'Wichtige Nummern', dokumente: 'Dokumente', fotos: 'Fotowand', wetter: 'Wetter', checkin: 'Täglicher Check-in' };
+const ICON_CHOICES = ['einkauf', 'fahrt', 'arzt', 'technik', 'defekt', 'besuch', 'sonst', 'cal', 'pill', 'trash', 'phone', 'doc', 'cam', 'sun', 'heart', 'gift', 'plant', 'dog', 'key', 'home', 'print', 'mic', 'star'];
+async function adminTiles() {
+  cache.tiles = null; await tiles();
+  const T = cache.tiles, P = parentsList();
+  app().innerHTML = header('Kacheln', '#/admin') + `<main class="wrap" style="max-width:900px"><div class="stack">
+    <div class="row between"><h1>Kacheln und Felder</h1><button class="btn" data-new>Neue Kachel</button></div>
+    <p class="muted">Hier stellst du ein, was Oma und Opa auf ihrer Startseite sehen, welche Felder eine Anfrage hat, wie viele Punkte es gibt und ob ein Führerschein nötig ist. Mit den Pfeilen änderst du die Reihenfolge.</p>
+    <div class="list">${T.map((t, i) => `<div class="card tilerow" style="${t.active ? '' : 'opacity:.55'}">
+      <span class="ic">${IC[t.icon] || IC.sonst}</span>
+      <div class="grow"><b>${esc(t.title)}</b> <small class="muted">${esc(KINDS[t.kind] || t.kind)}</small><br>
+        <small class="muted">${t.active ? (P.filter(p => !(t.hidden_for || []).includes(p.id)).map(p => esc(p.display_name)).join(', ') || 'für niemanden') : 'ausgeschaltet'}${['anfrage', 'einkauf', 'termine'].includes(t.kind) ? ` · ${t.points} Punkte` : ''}${t.needs_license ? ' · Führerschein' : ''}</small></div>
+      <button class="iconbtn" data-mv="${i}" data-d="-1" aria-label="Nach oben" ${i ? '' : 'disabled'}>${IC.up}</button>
+      <button class="iconbtn" data-mv="${i}" data-d="1" aria-label="Nach unten" ${i < T.length - 1 ? '' : 'disabled'}>${IC.down}</button>
+      <button class="btn sec small" data-edit="${esc(t.key)}">Ändern</button></div>`).join('')}</div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.mv) {
+        const i = +b.dataset.mv, j = i + +b.dataset.d, list = [...T];
+        [list[i], list[j]] = [list[j], list[i]];
+        await Promise.all(list.map((t, k) => t.sort === (k + 1) * 10 ? null : q(sb.from('tiles').update({ sort: (k + 1) * 10 }).eq('key', t.key))));
+        return route(true);
+      }
+      if (b.dataset.edit) return tileDialog(T.find(t => t.key === b.dataset.edit));
+      if ('new' in b.dataset) return tileDialog(null);
+    } catch (err) { fail(err); }
+  };
+}
+function tileDialog(t) {
+  const isNew = !t;
+  t = t || { key: '', kind: 'anfrage', title: '', subtitle: '', icon: 'sonst', active: true, hidden_for: [], needs_license: false, points: 15, fields: { text: true, note: true, due: true, target: true, voice: true }, sort: 500 };
+  const F = t.fields || {};
+  const P = parentsList();
+  const isReq = t.kind === 'anfrage';
+  const box = (id, on, label) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}</label>`;
+  const d = dialog(`<form method="dialog"><div class="db"><h2>${isNew ? 'Neue Kachel' : esc(t.title)}</h2>
+    <p class="muted">Art: ${esc(KINDS[t.kind])}</p>
+    <label class="f" for="tt">Titel</label><input class="in-f" id="tt" required maxlength="60" value="${esc(t.title)}" placeholder="z. B. Garten">
+    <label class="f" for="ts">Untertitel</label><input class="in-f" id="ts" maxlength="80" value="${esc(t.subtitle)}" placeholder="z. B. Rasen, Hecke, Laub">
+    <label class="f">Symbol</label><div class="chips iconpick" data-group="icon">${ICON_CHOICES.map(k => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === t.icon}" aria-label="${k}">${IC[k]}</button>`).join('')}</div>
+    ${box('ta', t.active, 'Eingeschaltet')}
+    ${P.length ? `<label class="f">Sichtbar für</label>${P.map(p => box('tv_' + p.id, !(t.hidden_for || []).includes(p.id), esc(p.display_name))).join('')}` : ''}
+    ${['anfrage', 'einkauf', 'termine'].includes(t.kind) ? `<label class="f" for="tp">Punkte fürs Erledigen</label><input class="in-f" id="tp" type="number" min="0" max="500" value="${t.points}">
+      ${box('tl', t.needs_license, t.kind === 'termine' ? 'Führerschein nötig (für den Fahrdienst zum Termin)' : 'Führerschein nötig (nur Helfer mit Führerschein können übernehmen)')}` : ''}
+    ${isReq ? `<h3 style="margin-top:18px">Felder im Formular</h3>
+      ${box('f_sub', (F.sub || []).length, 'Auswahl-Knöpfe „Worum geht es?“')}
+      <textarea class="in-f" id="f_subl" placeholder="Ein Knopf pro Zeile" style="min-height:90px">${esc((F.sub || []).join('\n'))}</textarea>
+      ${box('f_text', F.text !== false, 'Kurzbeschreibung')}
+      <input class="in-f" id="f_tl" maxlength="60" value="${esc(F.text_label || '')}" placeholder="Überschrift, z. B. Wohin soll es gehen?">
+      <input class="in-f" id="f_tp" maxlength="80" value="${esc(F.text_placeholder || '')}" placeholder="Beispieltext im Feld" style="margin-top:8px">
+      ${box('f_voice', F.voice, 'Sprachnachricht (sprechen statt tippen)')}
+      ${box('f_note', F.note !== false, 'Weitere Hinweise')}
+      ${box('f_due', F.due !== false && !F.depart, '„Bis wann?“ (Heute, Diese Woche, …)')}
+      ${box('f_depart', F.depart, 'Abfahrtszeit mit Datum (statt „Bis wann?“)')}
+      ${box('f_target', F.target !== false, '„An wen?“ (Familie, Gruppe, Person)')}` : ''}
+    ${t.kind === 'einkauf' ? `<h3 style="margin-top:18px">Beim Abschicken fragen</h3>${box('f_due', F.due !== false, 'Bis wann?')}${box('f_store', F.store !== false, 'Welcher Laden?')}${box('f_target', F.target !== false, 'An wen?')}${box('f_note', F.note !== false, 'Noch etwas dazu?')}` : ''}
+    ${t.kind === 'termine' ? `<h3 style="margin-top:18px">Felder</h3>${box('f_ride', F.ride !== false, 'Fahrdienst anfragen')}${box('f_target', F.target !== false, 'An wen? (für den Fahrdienst)')}` : ''}
+    ${t.kind === 'wetter' ? `<label class="f" for="w_place">Ort</label><input class="in-f" id="w_place" value="${esc(F.place || 'Borghorst')}">
+      <div class="row"><input class="in-f grow" id="w_lat" value="${esc(F.lat ?? 52.1253)}" aria-label="Breitengrad"><input class="in-f grow" id="w_lon" value="${esc(F.lon ?? 7.3936)}" aria-label="Längengrad"></div>
+      <small class="muted">Breiten- und Längengrad, z. B. von Google Maps.</small>` : ''}
+    ${t.kind === 'checkin' ? `<label class="f" for="c_until">Bis wann soll sich Oma/Opa melden?</label><input class="in-f" id="c_until" type="time" value="${esc(F.until || '10:00')}" style="width:160px">
+      <small class="muted">Eine Stunde vorher kommt eine sanfte Erinnerung. Fehlt der Check-in danach, bekommt der Admin Bescheid.</small>` : ''}
+    ${t.kind === 'abfall' ? `<label class="f" for="a_rem">Erinnerung am Vortag um</label><input class="in-f" id="a_rem" type="time" value="${esc(F.remind || '17:00')}" style="width:160px">` : ''}
+    ${t.kind === 'fotos' ? box('p_show', F.slideshow !== false, 'Diashow anbieten') : ''}
+    ${isReq && !isNew ? `<button type="button" class="btn red small" data-del style="margin-top:16px">Kachel löschen</button>` : ''}
+    </div><div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`, bindChips);
+  const val = id => d.querySelector('#' + id);
+  d.addEventListener('click', async e => {
+    if (!e.target.closest('[data-del]')) return;
+    if (!(await ask(t.title + ' löschen?', 'Alte Anfragen bleiben erhalten. Statt zu löschen kannst du die Kachel auch ausschalten.', 'Löschen', 'Abbrechen', true))) return;
+    try { await q(sb.from('tiles').delete().eq('key', t.key)); d.close(); cache.tiles = null; route(true); } catch (err) { fail(err); }
+  });
+  d.querySelector('form').addEventListener('submit', async e => {
+    if (e.submitter?.value !== '1') return;
+    e.preventDefault();
+    const ch = id => !!val(id)?.checked;
+    const fields = { ...F };
+    if (isReq) {
+      Object.assign(fields, { sub: ch('f_sub') ? val('f_subl').value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 20) : [],
+        text: ch('f_text'), text_label: val('f_tl').value.trim(), text_placeholder: val('f_tp').value.trim(), voice: ch('f_voice'),
+        note: ch('f_note'), depart: ch('f_depart'), due: ch('f_due') && !ch('f_depart'), target: ch('f_target') });
+    }
+    if (t.kind === 'einkauf') Object.assign(fields, { due: ch('f_due'), store: ch('f_store'), target: ch('f_target'), note: ch('f_note') });
+    if (t.kind === 'termine') Object.assign(fields, { ride: ch('f_ride'), target: ch('f_target') });
+    if (t.kind === 'wetter') Object.assign(fields, { place: val('w_place').value.trim(), lat: +val('w_lat').value.replace(',', '.') || 52.1253, lon: +val('w_lon').value.replace(',', '.') || 7.3936 });
+    if (t.kind === 'checkin') fields.until = val('c_until').value || '10:00';
+    if (t.kind === 'abfall') fields.remind = val('a_rem').value || '17:00';
+    if (t.kind === 'fotos') fields.slideshow = ch('p_show');
+    const row = { title: val('tt').value.trim(), subtitle: val('ts').value.trim(), icon: chipVal(d, 'icon') || t.icon, active: ch('ta'),
+      hidden_for: parentsList().filter(p => !ch('tv_' + p.id)).map(p => p.id), fields };
+    if (val('tp')) row.points = Math.max(0, Math.min(500, +val('tp').value || 0));
+    if (val('tl')) row.needs_license = ch('tl');
+    try {
+      if (isNew) await q(sb.from('tiles').insert({ ...row, key: 'k' + rid().slice(0, 10), kind: 'anfrage', sort: (cache.tiles.length + 1) * 10 }));
+      else await q(sb.from('tiles').update(row).eq('key', t.key));
+      d.close(); toast('Gespeichert.'); cache.tiles = null; route(true);
+    } catch (err) { fail(err); }
+  });
+}
+
+/* ---------- Admin: Statistik ---------- */
+let statMonth = null;
+async function adminStats() {
+  statMonth = statMonth || monthKey(Date.now());
+  const s = await rpc('admin_stats', { p_month: statMonth });
+  const tile = k => tileOf(k)?.title || TYPES[k]?.[0] || k;
+  const num = (n, l, sub) => `<div class="card stat"><b>${n ?? 0}</b><span>${l}</span>${sub ? `<small class="muted">${sub}</small>` : ''}</div>`;
+  const med = s.medikamente || {};
+  app().innerHTML = header('Statistik', '#/admin') + `<main class="wrap" style="max-width:900px"><div class="stack">
+    <h1>Statistik</h1>
+    <div class="chips">${lastMonths(12).map(m => `<button class="chip" data-month="${m}" aria-pressed="${m === statMonth}">${esc(monthName(m))}</button>`).join('')}</div>
+    <div class="stats">${num(s.gestellt, 'Anfragen gestellt')}${num(s.erledigt, 'erledigt')}${num(s.zurueckgezogen, 'zurückgezogen')}
+      ${num(s.minuten_bis_uebernommen == null ? '–' : s.minuten_bis_uebernommen < 120 ? s.minuten_bis_uebernommen + ' Min.' : Math.round(s.minuten_bis_uebernommen / 60) + ' Std.', 'bis jemand übernimmt', 'im Durchschnitt')}
+      ${num(s.offen_jetzt, 'gerade offen')}${num(s.warten_auf_haken, 'warten auf Haken')}${num(s.notfaelle, 'Notfälle')}
+      ${num(med.faellig ? Math.round(med.genommen / med.faellig * 100) + ' %' : '–', 'Medikamente bestätigt', med.faellig ? `${med.genommen} von ${med.faellig}` : '')}
+      ${num(s.checkins, 'Check-ins')}${num(s.fotos, 'Fotos geteilt')}${num(s.belohnungen, 'Belohnungen eingelöst')}</div>
+    <div class="card table-wrap"><h2>Helfer</h2><table class="t"><thead><tr><th>Name</th><th>Familie</th><th>Übern.</th><th>Erledigt</th><th>Abgeg.</th><th>Punkte</th></tr></thead><tbody>
+      ${(s.personen || []).map(p => `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.familie || '')}</td><td>${p.uebernommen}</td><td>${p.erledigt}</td><td>${p.abgegeben}</td><td>${p.punkte}</td></tr>`).join('')}</tbody></table></div>
+    <div class="card"><h2>Nach Kacheln</h2>${(s.kacheln || []).length ? `<div class="bars">${s.kacheln.map(k => `<div class="barrow"><span>${esc(tile(k.typ))}</span><i style="width:${Math.round(k.anzahl / Math.max(...s.kacheln.map(x => x.anzahl)) * 100)}%"></i><b>${k.anzahl}</b></div>`).join('')}</div>` : '<p class="muted">In diesem Monat keine Anfragen.</p>'}</div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onclick = e => { const b = e.target.closest('[data-month]'); if (b) { statMonth = b.dataset.month; route(true); } };
+}
+
+/* ---------- Admin: Punkte, Rangliste, Belohnungen ---------- */
+async function adminGame() {
+  cache.settings = null; await settings();
+  const sw = (k, l, sub) => `<label class="check"><input type="checkbox" data-set="${k}" ${setting(k) ? 'checked' : ''}> <span>${l}${sub ? `<br><small class="muted">${sub}</small>` : ''}</span></label>`;
+  app().innerHTML = header('Punkte und Belohnungen', '#/admin') + `<main class="wrap" style="max-width:760px"><div class="stack">
+    <h1>Punkte und Belohnungen</h1>
+    <div class="card stack">
+      ${sw('points_only_grandkids', 'Punkte nur für die Gruppe „Enkelkinder“')}
+      ${sw('ranking_history', 'Frühere Monate in der Rangliste zeigen', 'Die Rangliste beginnt jeden Monat neu. Ist das aus, sehen Helfer nur den aktuellen Monat. Du als Admin siehst immer alles.')}
+      ${sw('rewards_on', 'Belohnungen einschalten', 'Oma und Opa legen sie fest, Helfer lösen Punkte dafür ein.')}
+      ${sw('cards_on', 'Sammelkarten verteilen', 'Jede abgehakte Aufgabe mit Punkten bringt eine Karte.')}
+    </div>
+    <a class="btn sec" href="#/belohnungen">${IC.gift} Belohnungen bearbeiten</a>
+    <a class="btn ghost" href="#/rangliste">${IC.star} Rangliste ansehen</a>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onchange = async e => {
+    const c = e.target.closest('[data-set]'); if (!c) return;
+    try { await q(sb.from('settings').upsert({ key: c.dataset.set, value: c.checked })); cache.settings = null; toast('Gespeichert.'); } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Admin: Abfallkalender ---------- */
+async function adminWaste() {
+  const [bins, dates] = await Promise.all([q(sb.from('waste_bins').select('*').order('sort')), q(sb.from('waste_dates').select('*').gte('day', todayKey()).order('day').limit(400))]);
+  const t = tileOf('abfall');
+  app().innerHTML = header('Abfallkalender', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Abfallkalender</h1>
+    <p class="muted">Abholung in Borghorst: meist montags. Oma und Opa bekommen am Vortag${t?.fields?.remind ? ' um ' + esc(t.fields.remind) + ' Uhr' : ''} eine Erinnerung (Uhrzeit unter Kacheln → Abfallkalender). Ist bei einer Tonne „Helfer stellt raus“ an, wird am Vortag automatisch eine Aufgabe für die Helfer angelegt.</p>
+    <div class="list">${bins.map(b => `<div class="card stack">
+      <div class="row"><span class="bin" style="--c:${esc(b.color)}">${esc(b.name)}</span><span class="grow"></span><button class="btn ghost small" data-bin="${b.id}">Ändern</button></div>
+      <small class="muted">${dates.filter(x => x.bin_id === b.id).slice(0, 6).map(x => esc(new Date(x.day + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' }))).join(' · ') || 'noch keine Termine'}${dates.filter(x => x.bin_id === b.id).length > 6 ? ' …' : ''}${b.active ? '' : ' · ausgeschaltet'}${b.helper_task ? ' · Helfer stellt raus' : ''}</small>
+      <div class="row"><button class="btn sec small" data-gen="${b.id}">Termine erzeugen</button><button class="btn ghost small" data-clear="${b.id}">Künftige Termine löschen</button></div></div>`).join('')}</div>
+    <div class="row"><button class="btn sec" data-newbin>Neue Tonne</button></div>
+    <div class="card stack"><h2>Aus Kalenderdatei übernehmen</h2>
+      <p class="muted">Viele Entsorger bieten den Abfuhrkalender als Datei (.ics) zum Herunterladen an. Die Datei hier auswählen: Termine werden den Tonnen über den Namen zugeordnet (z. B. „Rest“, „Bio“, „Gelb“, „Papier“).</p>
+      <input class="in-f" type="file" id="ics" accept=".ics,text/calendar"></div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  $('#ics').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const txt = (await f.text()).replace(/\r?\n[ \t]/g, '');
+      const evs = txt.split('BEGIN:VEVENT').slice(1).map(v => ({ sum: (v.match(/\nSUMMARY[^:]*:(.*)/) || [])[1] || '', day: ((v.match(/\nDTSTART[^:]*:(\d{8})/) || [])[1] || '') }))
+        .filter(x => x.day).map(x => ({ ...x, day: `${x.day.slice(0, 4)}-${x.day.slice(4, 6)}-${x.day.slice(6, 8)}` }));
+      const key = b => b.name.toLowerCase().replace(/müll|tonne|abfall/g, '').trim().slice(0, 4);
+      const rows = [];
+      evs.forEach(ev => { const b = bins.find(b => ev.sum.toLowerCase().includes(key(b)) || (key(b) === 'gelb' && /wertstoff|verpack|gelb/i.test(ev.sum)) || (key(b) === 'papi' && /papier|pappe|blau/i.test(ev.sum))); if (b && ev.day >= todayKey()) rows.push({ bin_id: b.id, day: ev.day }); });
+      const uniq = [...new Map(rows.map(r => [r.bin_id + r.day, r])).values()];
+      if (!uniq.length) return toast('In der Datei wurden keine passenden Termine gefunden.', true);
+      await q(sb.from('waste_dates').upsert(uniq, { onConflict: 'bin_id,day', ignoreDuplicates: true }));
+      toast(uniq.length + ' Termine übernommen.'); route(true);
+    } catch (err) { fail(err); }
+  };
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.clear) {
+        if (!(await ask('Künftige Termine löschen?', 'Alle kommenden Abholtermine dieser Tonne werden entfernt.', 'Löschen', 'Abbrechen', true))) return;
+        await q(sb.from('waste_dates').delete().eq('bin_id', +b.dataset.clear).gte('day', todayKey())); return route(true);
+      }
+      if (b.dataset.gen) {
+        const bin = bins.find(x => x.id === +b.dataset.gen);
+        const next = new Date(); next.setDate(next.getDate() + ((8 - next.getDay()) % 7 || 7));
+        const d = dialog(`<form method="dialog"><div class="db"><h2>${esc(bin.name)}: Termine erzeugen</h2>
+          <label class="f" for="gs">Nächste Abholung</label><input class="in-f" type="date" id="gs" required value="${dayKey(next)}" min="${todayKey()}">
+          <label class="f">Wie oft?</label><div class="chips" data-group="ev">${[[1, 'Jede Woche'], [2, 'Alle 2 Wochen'], [4, 'Alle 4 Wochen']].map(([v, l]) => `<button type="button" class="chip" data-v="${v}" aria-pressed="${v === 2}">${l}</button>`).join('')}</div>
+          <label class="f" for="gu">Bis</label><input class="in-f" type="date" id="gu" required value="${new Date().getFullYear() + 1}-12-31"></div>
+          <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Erzeugen</button></div></form>`, bindChips);
+        d.addEventListener('close', async () => {
+          if (d.returnValue !== '1') return;
+          const step = +chipVal(d, 'ev') || 2, rows = [];
+          for (let x = new Date(d.querySelector('#gs').value + 'T12:00'), end = new Date(d.querySelector('#gu').value + 'T12:00'); x <= end && rows.length < 400; x.setDate(x.getDate() + 7 * step)) rows.push({ bin_id: bin.id, day: dayKey(x) });
+          try { await q(sb.from('waste_dates').upsert(rows, { onConflict: 'bin_id,day', ignoreDuplicates: true })); toast(rows.length + ' Termine eingetragen.'); route(true); } catch (err) { fail(err); }
+        });
+        return;
+      }
+      if (b.dataset.bin || 'newbin' in b.dataset) {
+        const bin = bins.find(x => x.id === +b.dataset.bin) || { name: '', color: '#4a5160', active: true, helper_task: false, sort: 100 };
+        const d = dialog(`<form method="dialog"><div class="db"><h2>${bin.id ? esc(bin.name) : 'Neue Tonne'}</h2>
+          <label class="f" for="bn">Name</label><input class="in-f" id="bn" required maxlength="40" value="${esc(bin.name)}" placeholder="z. B. Grünschnitt">
+          <label class="f" for="bc">Farbe</label><input class="in-f" id="bc" type="color" value="${esc(bin.color)}" style="width:100px;padding:4px">
+          <label class="check"><input type="checkbox" id="ba" ${bin.active ? 'checked' : ''}> Eingeschaltet</label>
+          <label class="check"><input type="checkbox" id="bh" ${bin.helper_task ? 'checked' : ''}> Helfer stellt raus (Aufgabe am Vortag)</label>
+          ${bin.id ? `<button type="button" class="btn red small" data-delbin style="margin-top:12px">Tonne löschen</button>` : ''}</div>
+          <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`);
+        d.addEventListener('click', async ev => {
+          if (!ev.target.closest('[data-delbin]')) return;
+          if (!(await ask(bin.name + ' löschen?', 'Alle Termine dieser Tonne werden mit gelöscht.', 'Löschen', 'Abbrechen', true))) return;
+          try { await q(sb.from('waste_bins').delete().eq('id', bin.id)); d.close(); route(true); } catch (err) { fail(err); }
+        });
+        d.querySelector('form').addEventListener('submit', async ev => {
+          if (ev.submitter?.value !== '1') return;
+          ev.preventDefault();
+          const row = { name: d.querySelector('#bn').value.trim(), color: d.querySelector('#bc').value, active: d.querySelector('#ba').checked, helper_task: d.querySelector('#bh').checked };
+          try { if (bin.id) await q(sb.from('waste_bins').update(row).eq('id', bin.id)); else await q(sb.from('waste_bins').insert(row)); d.close(); route(true); } catch (err) { fail(err); }
+        });
+      }
+    } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Admin: Wiederkehrende Aufgaben ---------- */
+const RHYTHM = { woechentlich: 'Jede Woche', '2wochen': 'Alle 2 Wochen', '4wochen': 'Alle 4 Wochen', monatlich: 'Jeden Monat', vierteljaehrlich: 'Alle 3 Monate', jaehrlich: 'Jedes Jahr' };
+const MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+async function adminRecurring() {
+  const rows = await q(sb.from('recurring').select('*').order('next_on'));
+  app().innerHTML = header('Wiederkehrende Aufgaben', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <div class="row between"><h1>Wiederkehrende Aufgaben</h1><button class="btn" data-new>Neue Aufgabe</button></div>
+    <p class="muted">Der Butler legt diese Aufgaben am fälligen Tag um 7 Uhr automatisch an, so als hätte Oma oder Opa sie geschickt. Die Mülltonnen laufen über den Abfallkalender.</p>
+    <div class="list">${rows.map(r => `<button class="card req" data-edit="${r.id}" style="text-align:left;width:100%;${r.active ? '' : 'opacity:.5'}"><span class="ic">${typeIcon(r.type)}</span>
+      <div class="grow"><h3>${esc(r.title)}</h3><div class="meta">${esc(RHYTHM[r.rhythm])} · nächstes Mal ${esc(fmtDay(r.next_on + 'T12:00'))}${r.month_from !== 1 || r.month_to !== 12 ? ` · nur ${MONTHS[r.month_from - 1]} bis ${MONTHS[r.month_to - 1]}` : ''}${r.for_person ? ' · für ' + esc(name(r.for_person)) : ''}${r.active ? '' : ' · pausiert'}</div></div></button>`).join('') || '<div class="card empty">Noch keine wiederkehrenden Aufgaben. Beispiele: Rasen mähen, Rezept holen, Rauchmelder prüfen.</div>'}</div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('new' in b.dataset) recurringDialog(null);
+    if (b.dataset.edit) recurringDialog(rows.find(r => r.id === +b.dataset.edit));
+  };
+}
+function recurringDialog(r) {
+  const isNew = !r;
+  r = r || { type: 'sonst', title: '', note: '', rhythm: '2wochen', next_on: todayKey(), month_from: 1, month_to: 12, due_kind: 'woche', active: true, for_person: parentsList()[0]?.id || null };
+  const reqTiles = cache.tiles.filter(t => t.kind === 'anfrage');
+  const d = dialog(`<form method="dialog"><div class="db"><h2>${isNew ? 'Neue wiederkehrende Aufgabe' : esc(r.title)}</h2>
+    <label class="f" for="rt">Was ist zu tun?</label><input class="in-f" id="rt" required maxlength="140" value="${esc(r.title)}" placeholder="z. B. Rasen mähen">
+    <label class="f" for="rk">Kachel (bestimmt Symbol, Punkte, Führerschein)</label><select class="in-f" id="rk">${reqTiles.map(t => `<option value="${esc(t.key)}" ${t.key === r.type ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}</select>
+    <label class="f">Wie oft?</label><div class="chips" data-group="rh">${Object.entries(RHYTHM).map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === r.rhythm}">${l}</button>`).join('')}</div>
+    <label class="f" for="rn">Nächstes Mal am</label><input class="in-f" id="rn" type="date" required value="${esc(r.next_on)}">
+    <label class="f">Nur in diesen Monaten</label><div class="row"><select class="in-f grow" id="rf">${MONTHS.map((m, i) => `<option value="${i + 1}" ${i + 1 === r.month_from ? 'selected' : ''}>${m}</option>`).join('')}</select> bis
+      <select class="in-f grow" id="ru">${MONTHS.map((m, i) => `<option value="${i + 1}" ${i + 1 === r.month_to ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+    <label class="f">Erledigen bis</label><div class="chips" data-group="rd">${[['heute', 'Am selben Tag'], ['woche', 'In der Woche'], ['irgendwann', 'Irgendwann']].map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === r.due_kind}">${l}</button>`).join('')}</div>
+    ${parentsList().length > 1 ? `<label class="f">Im Namen von</label><div class="chips" data-group="rp">${parentsList().map(p => `<button type="button" class="chip" data-v="${p.id}" aria-pressed="${p.id === r.for_person}">${esc(p.display_name)}</button>`).join('')}</div>` : ''}
+    ${targetField(r)}
+    <label class="f" for="rno">Hinweis (freiwillig)</label><textarea class="in-f" id="rno" maxlength="500">${esc(r.note)}</textarea>
+    <label class="check"><input type="checkbox" id="ra" ${r.active ? 'checked' : ''}> Aktiv</label>
+    ${isNew ? '' : `<button type="button" class="btn red small" data-del style="margin-top:12px">Löschen</button>`}</div>
+    <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`, bindChips);
+  d.addEventListener('click', async e => {
+    if (!e.target.closest('[data-del]')) return;
+    if (!(await ask(r.title + ' löschen?', '', 'Löschen', 'Abbrechen', true))) return;
+    try { await q(sb.from('recurring').delete().eq('id', r.id)); d.close(); route(true); } catch (err) { fail(err); }
+  });
+  d.querySelector('form').addEventListener('submit', async e => {
+    if (e.submitter?.value !== '1') return;
+    e.preventDefault();
+    const ta = targetArgs(d);
+    const row = { title: d.querySelector('#rt').value.trim(), type: d.querySelector('#rk').value, rhythm: chipVal(d, 'rh') || '2wochen', next_on: d.querySelector('#rn').value,
+      month_from: +d.querySelector('#rf').value, month_to: +d.querySelector('#ru').value, due_kind: chipVal(d, 'rd') || 'woche',
+      for_person: chipVal(d, 'rp') || parentsList()[0]?.id || null, target_group: ta.p_target_group, target_person: ta.p_target_person,
+      note: d.querySelector('#rno').value.trim(), active: d.querySelector('#ra').checked };
+    try { if (isNew) await q(sb.from('recurring').insert(row)); else await q(sb.from('recurring').update(row).eq('id', r.id)); d.close(); toast('Gespeichert.'); route(true); } catch (err) { fail(err); }
+  });
+}
+
+/* ---------- Admin: Home Assistant ---------- */
+async function adminHA() {
+  const token = await rpc('admin_ha_token', { p_new: false });
+  const url = (CFG.url || '').replace(/\/$/, '') + '/rest/v1/rpc/ha_status';
+  const yaml = `rest:
+  - resource: ${url}
+    method: POST
+    scan_interval: 120
+    headers:
+      apikey: ${CFG.anonKey}
+      Content-Type: application/json
+    payload: '{"p_token": "${token}"}'
+    sensor:
+      - name: Butler offene Anfragen
+        value_template: "{{ value_json.offen }}"
+      - name: Butler nächste Fahrt
+        value_template: "{{ value_json.naechste_fahrt or 'keine' }}"
+      - name: Butler nächster Termin
+        value_template: "{{ value_json.naechster_termin or 'keiner' }}"
+      - name: Butler Medikamente offen
+        value_template: "{{ value_json.medikamente_offen }}"
+      - name: Butler Abfall morgen
+        value_template: "{{ value_json.abfall_morgen or 'nichts' }}"
+      - name: Butler Einkaufsliste
+        value_template: "{{ value_json.einkaufsliste | length }}"
+        json_attributes:
+          - einkaufsliste
+    binary_sensor:
+      - name: Butler Notfall
+        value_template: "{{ value_json.notfall }}"`;
+  app().innerHTML = header('Home Assistant', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Home Assistant</h1>
+    <p>Home Assistant kann den Stand des Butlers alle zwei Minuten abfragen und z. B. auf einem Wand-Tablet oder dem Echo Show anzeigen: offene Anfragen, nächste Fahrt, Termine, Medikamente, Abfall morgen, Notfall und die Einkaufsliste.</p>
+    <div class="card stack"><h2>So geht's</h2>
+      <ol><li>In Home Assistant die Datei <b>configuration.yaml</b> öffnen (z. B. mit dem Add-on „File editor“).</li>
+      <li>Den Text unten ans Ende kopieren und speichern.</li>
+      <li>Home Assistant neu starten. Danach gibt es Sensoren, die mit „Butler“ beginnen.</li></ol>
+      <div class="code" style="white-space:pre;overflow-x:auto;word-break:normal">${esc(yaml)}</div>
+      <div class="row"><button class="btn sec" data-copy>Kopieren</button><button class="btn ghost" data-new>Neuen Schlüssel erzeugen</button></div>
+      <p class="muted">Der Schlüssel im Text erlaubt nur das Lesen dieser Übersicht, sonst nichts. Wenn er in falsche Hände gerät: neuen Schlüssel erzeugen und den Text in Home Assistant ersetzen.</p></div>
+    <div class="card stack"><h2>Cookidoo (Thermomix)</h2>
+      <p>Mit der Cookidoo-Integration von Home Assistant kann eine Automation die Butler-Einkaufsliste (Sensor „Butler Einkaufsliste“, Attribut <i>einkaufsliste</i>) in die Cookidoo-Einkaufsliste übernehmen. Ein Beispiel steht in der Anleitung.</p></div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if ('copy' in b.dataset) { await navigator.clipboard.writeText(yaml); toast('Kopiert.'); }
+      if ('new' in b.dataset) {
+        if (!(await ask('Neuen Schlüssel erzeugen?', 'Der alte funktioniert dann nicht mehr. Der Text in Home Assistant muss ersetzt werden.', 'Neu erzeugen', 'Abbrechen', true))) return;
+        await rpc('admin_ha_token', { p_new: true }); route(true);
+      }
+    } catch (err) { fail(err); }
   };
 }
 

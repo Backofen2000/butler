@@ -96,5 +96,46 @@ Diese Anleitung braucht keine Vorkenntnisse. Rechne mit etwa einer Stunde, verte
 - Erinnerungen: Termin am Vorabend und eine Stunde vor Abfahrt, offene Aufgaben nach einer Stunde (nachts nicht)
 - Update von Version 1: `supabase/update-2.sql` einmal im SQL Editor ausführen
 
+### Neu in Version 3
+- „An wen?“: Anfragen gezielt an eine Familie, Gruppe oder Person schicken
+- Update: `supabase/update-3.sql` einmal im SQL Editor ausführen
+
+### Neu in Version 4
+- **Kacheln und Felder** (Verwalten → Kacheln): jede Kachel an- und abschalten, für Oma oder Opa einzeln, Reihenfolge, Titel, Symbol, Punkte, „Führerschein nötig“, welche Felder das Formular hat. Eigene Kacheln anlegen (z. B. „Garten“).
+- **Aufträge am Telefon**: Helfer tippen „Für Oma / Opa eintragen“ und legen Anfragen, Einkäufe und Termine in deren Namen an.
+- **Abhaken**: Der Helfer meldet „Ich bin fertig“. Abhaken (und damit Punkte vergeben) können nur der Auftraggeber, wer den Auftrag eingetragen hat, Oma, Opa und der Admin.
+- **Belohnungen** wie „Pfannkuchen-Abend bei Oma“: Oma und Opa stellen sie selbst ein (Einstellungen → Belohnungen), der Admin kann sie ändern und ganz abschalten.
+- **Rangliste pro Familie, jeden Monat neu**. Ob frühere Monate sichtbar sind, stellt der Admin ein. **Statistik** für den Admin.
+- **Sammelkarten und Abzeichen** für die Helfer.
+- **Wetter** für Borghorst auf Omas und Opas Startseite (Open-Meteo, kostenlos).
+- **Abfallkalender** mit Erinnerung am Vortag; Termine per Rhythmus erzeugen oder aus einer .ics-Datei des Entsorgers übernehmen.
+- **Wiederkehrende Aufgaben** (z. B. Rasen mähen alle 2 Wochen, nur April bis Oktober).
+- **Täglicher Check-in** „Mir geht es gut“ (erst nach Einschalten unter Kacheln); fehlt er, bekommt der Admin Bescheid.
+- **Sprachnachricht**: Sprechen statt tippen, mit Abschrift.
+- **Wichtige Nummern**, **Dokumente** und **Fotowand mit Diashow**.
+- **Töne** in der geöffneten App (Profil → Ton). Benachrichtigungen bei geschlossener App benutzen immer den Ton des Handys.
+- **Home Assistant**: Verwalten → Home Assistant zeigt den fertigen Text für die configuration.yaml.
+- Update: `supabase/update-4.sql` einmal im SQL Editor ausführen.
+
+#### Cookidoo-Beispiel für Home Assistant
+Mit der Cookidoo-Integration gibt es eine Einkaufsliste als To-do-Liste (z. B. `todo.cookidoo_zusatzliche_einkaufe`). Diese Automation übernimmt neue Butler-Artikel:
+
+```yaml
+automation:
+  - alias: Butler-Einkauf nach Cookidoo
+    trigger:
+      - platform: state
+        entity_id: sensor.butler_einkaufsliste
+    action:
+      - repeat:
+          for_each: "{{ state_attr('sensor.butler_einkaufsliste', 'einkaufsliste') }}"
+          sequence:
+            - service: todo.add_item
+              target:
+                entity_id: todo.cookidoo_zusatzliche_einkaufe
+              data:
+                item: "{{ repeat.item }}"
+```
+
 ### Später geplant
-Müllkalender, wiederkehrende Aufgaben, Sprachnachricht, täglicher Check-in, Sammelkarten, Home Assistant, Echo Show.
+Echo Show (über Home Assistant oder einen eigenen Alexa-Skill).

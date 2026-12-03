@@ -1,5 +1,5 @@
 /* Butler – Service Worker: Benachrichtigungen und schneller Start */
-const CACHE = 'butler-v2';
+const CACHE = 'butler-v4';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'art.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', e => {
@@ -12,7 +12,9 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then(r => {
+  // immer frisch vom Server holen (kein veralteter Browser-Zwischenspeicher)
+  const fresh = e.request.mode === 'navigate' ? new Request(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }) : new Request(e.request, { cache: 'no-cache' });
+  e.respondWith(fetch(fresh).then(r => {
     const copy = r.clone();
     caches.open(CACHE).then(c => c.put(e.request, copy));
     return r;
