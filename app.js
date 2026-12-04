@@ -160,6 +160,148 @@ function statusOf(r) {
   return STATUS[r.status] || ['', ''];
 }
 
+/* ---------- Version 5: Neu-Hinweise, Zeitstempel, Bilder, Kalender ---------- */
+let unread = { list: [], byId: {} };
+async function loadUnread() {
+  try {
+    const rows = await rpc('unread_counts');
+    unread = { list: rows || [], byId: Object.fromEntries((rows || []).map(r => [r.request_id, r])) };
+  } catch (e) { console.warn('Neu-Hinweise', e); unread = { list: [], byId: {} }; }
+}
+const unreadTotal = () => unread.list.reduce((s, r) => s + r.n, 0);
+const stamp = d => d ? `${fmtDate(d)}, ${fmtTime(d)}` : '';
+// Kleine graue Zeile: eingestellt von wem und wann, übernommen von wem und wann
+function stampLine(r) {
+  const by = r.entered_by || r.created_by;
+  const parts = [`Eingestellt ${stamp(r.sent_at || r.created_at)} von ${esc(name(by))}`];
+  if (r.assignee && r.taken_at) parts.push(`übernommen ${stamp(r.taken_at)} von ${esc(name(r.assignee))}`);
+  return `<div class="stampline">${parts.join(' · ')}</div>`;
+}
+// Personenbild (Foto aus dem Profil oder Anfangsbuchstabe)
+function avatar(id, size = 48) {
+  const p = cache.people?.[id];
+  const st = `width:${size}px;height:${size}px;font-size:${Math.round(size * .42)}px`;
+  if (p?.avatar && /^data:image\//.test(p.avatar)) return `<span class="ava" style="${st}"><img src="${esc(p.avatar)}" alt=""></span>`;
+  return `<span class="ava" style="${st}">${esc((p?.display_name || '?')[0])}</span>`;
+}
+function blobToDataURL(blob) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+}
+// Butler-Bild vom Admin (gespeichert in den Einstellungen, auf dem Gerät gemerkt für den Startbildschirm)
+function applyButlerImg() {
+  const u = cache.settings?.butler_img;
+  if (typeof u === 'string' && /^data:image\//.test(u)) { BUTLER = `<img class="bimg" src="${esc(u)}" alt="">`; store.set('butler-img', u); }
+  else { BUTLER = BUTLER_SVG; if (cache.settings) store.set('butler-img', null); }
+}
+const telHref = p => 'tel:' + String(p || '').replace(/[^0-9+]/g, '');
+// Kalender-Eintrag (.ics) mit Erinnerung
+function icsFor(title, start, opts = {}) {
+  const pad = n => String(n).padStart(2, '0');
+  const utc = d => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}00Z`;
+  const day = k => k.replace(/-/g, '');
+  const escI = s => String(s || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  let when;
+  if (opts.allDay) {
+    const next = new Date(start + 'T12:00'); next.setDate(next.getDate() + 1);
+    when = [`DTSTART;VALUE=DATE:${day(start)}`, `DTEND;VALUE=DATE:${day(dayKey(next))}`, 'BEGIN:VALARM', 'TRIGGER:-PT15H', 'ACTION:DISPLAY', `DESCRIPTION:${escI(title)}`, 'END:VALARM'];
+  } else {
+    const s = new Date(start), e = new Date(s.getTime() + (opts.minutes || 60) * 60e3);
+    when = [`DTSTART:${utc(s)}`, `DTEND:${utc(e)}`, 'BEGIN:VALARM', `TRIGGER:-PT${opts.remind || 60}M`, 'ACTION:DISPLAY', `DESCRIPTION:${escI(title)}`, 'END:VALARM'];
+  }
+  const ev = ['BEGIN:VEVENT', `UID:butler-${opts.uid || rid()}@butler.app`, `DTSTAMP:${utc(new Date())}`, `SUMMARY:${escI(title)}`,
+    ...(opts.place ? [`LOCATION:${escI(opts.place)}`] : []), ...(opts.note ? [`DESCRIPTION:${escI(opts.note)}`] : []),
+    ...(opts.url ? [`URL:${opts.url}`] : []), ...when, 'END:VEVENT'];
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Butler//DE', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n');
+}
+function downloadIcs(ics, file = 'butler-termin.ics') {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios) { location.href = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' })); a.download = file;
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function requestIcs(r) {
+  const link = location.origin + location.pathname + '#/aufgabe/' + r.id;
+  const note = [r.note, 'Im Butler: ' + link].filter(Boolean).join('\n');
+  const title = r.title + (r.created_by ? ' (für ' + name(r.created_by) + ')' : '');
+  if (r.depart_at) return icsFor('Abfahrt: ' + title, r.depart_at, { uid: 'r' + r.id, note, url: link, remind: 60 });
+  let d = todayKey();
+  if (r.due_kind === 'datum' && r.due_date) d = r.due_date;
+  else if (r.due_kind === 'woche') { const x = new Date(d + 'T12:00'); const add = (5 - x.getDay() + 7) % 7; x.setDate(x.getDate() + add); d = dayKey(x); }
+  else if (r.due_kind === 'irgendwann') { const x = new Date(d + 'T12:00'); x.setDate(x.getDate() + 7); d = dayKey(x); }
+  return icsFor(title, d, { allDay: true, uid: 'r' + r.id, note, url: link });
+}
+// Drucken: eigene, schlichte Druckansicht
+function printDoc(title, html) {
+  document.querySelectorAll('#printarea').forEach(x => x.remove());
+  const el = document.createElement('div'); el.id = 'printarea';
+  el.innerHTML = `<h1>${esc(title)}</h1><p class="pmeta">Butler · gedruckt am ${esc(new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>${html}`;
+  document.body.append(el); document.body.classList.add('printing');
+  const done = () => { document.body.classList.remove('printing'); el.remove(); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 50);
+}
+function printShopping(r, items) {
+  printDoc('Einkaufszettel' + (r?.created_by ? ' für ' + name(r.created_by) : ''), `${r?.store && r.store !== 'egal' ? `<p>Laden: <b>${esc(STORES[r.store] || r.store)}</b></p>` : ''}
+    <table class="ptable"><tbody>${items.map(i => { const p = itemProduct(i); return `<tr><td class="pbox">☐</td><td><b>${i.qty} ×</b></td><td><b>${esc(p?.name)}</b>${p?.size || i.note ? `<br><small>${esc([p?.size, i.note].filter(Boolean).join(' · '))}</small>` : ''}</td></tr>`; }).join('')}</tbody></table>
+    ${r?.note ? `<p>Hinweis: ${esc(r.note)}</p>` : ''}`);
+}
+
+/* ---------- Schriftgröße und Startbildschirm-Hinweis (pro Gerät) ---------- */
+const FONT_KEY = 'butler-font';
+function applyFont() { const f = store.get(FONT_KEY, 0); document.body.classList.toggle('fs1', f === 1); document.body.classList.toggle('fs2', f === 2); }
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
+window.addEventListener('appinstalled', () => { installPrompt = null; store.set('butler-install-hint', 'done'); });
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function installHint() {
+  if (isStandalone() || store.get('butler-install-hint')) return '';
+  return `<div class="card hint" id="ihint"><span class="ic">${IC.home}</span><div class="grow"><b>Tipp: Butler auf den Startbildschirm legen</b><br><small class="muted">Dann öffnet er sich wie eine App. Geht auch später unter ${isParent() ? 'Einstellungen' : '„Ich“'}.</small></div>
+    <button class="btn sec small" data-install>Zeigen</button><button class="iconbtn" data-hint-off aria-label="Hinweis schließen">×</button></div>`;
+}
+function bindInstallHint() {
+  const h = $('#ihint'); if (!h) return;
+  h.addEventListener('click', e => {
+    if (e.target.closest('[data-hint-off]')) { store.set('butler-install-hint', 'off'); h.remove(); }
+    else if (e.target.closest('[data-install]')) { store.set('butler-install-hint', 'off'); h.remove(); installDialog(); }
+  });
+}
+const IOS_SHARE = `<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="#007AFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5v10h14V11h-1"/></svg>`;
+const IOS_ADD = `<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="#333" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/></svg>`;
+async function installDialog() {
+  if (isStandalone()) return toast('Der Butler liegt schon auf dem Startbildschirm.');
+  if (installPrompt) {
+    installPrompt.prompt();
+    const r = await installPrompt.userChoice.catch(() => null);
+    if (r?.outcome === 'accepted') { toast('Fertig! Der Butler ist jetzt auf dem Startbildschirm.'); installPrompt = null; }
+    return;
+  }
+  const ios = isIOS();
+  const step = (n, pic, txt) => `<div class="istep"><span class="inum">${n}</span><span class="ipic">${pic}</span><span>${txt}</span></div>`;
+  dialog(`<form method="dialog"><div class="db"><h2>Butler auf den Startbildschirm</h2>
+    ${ios ? `<p class="muted">Bitte in <b>Safari</b> öffnen. So geht es:</p>
+      ${step(1, IOS_SHARE, 'Unten (beim iPad oben rechts) auf das Teilen-Symbol tippen.')}
+      ${step(2, IOS_ADD, 'Etwas nach unten wischen und <b>„Zum Home-Bildschirm“</b> tippen.')}
+      ${step(3, `<b style="color:#007AFF">Hinzufügen</b>`, 'Oben rechts auf <b>„Hinzufügen“</b> tippen.')}
+      ${step(4, `<span class="fig" style="width:34px;height:34px;display:inline-block">${BUTLER}</span>`, 'Ab jetzt den Butler über das neue Symbol öffnen.')}`
+    : `<p class="muted">So geht es auf Android (Chrome):</p>
+      ${step(1, '<b style="font-size:26px;line-height:1">⋮</b>', 'Oben rechts auf die drei Punkte tippen.')}
+      ${step(2, IOS_ADD, '<b>„App installieren“</b> oder <b>„Zum Startbildschirm hinzufügen“</b> tippen.')}
+      ${step(3, `<span class="fig" style="width:34px;height:34px;display:inline-block">${BUTLER}</span>`, 'Bestätigen. Der Butler erscheint als Symbol auf dem Startbildschirm.')}`}
+    </div><div class="df"><button class="btn wide" value="1">Verstanden</button></div></form>`);
+}
+
+/* ---------- Startbildschirm (ca. 1,5 Sekunden) ---------- */
+function splash() {
+  try { if (sessionStorage.getItem('butler-splash')) return; sessionStorage.setItem('butler-splash', '1'); } catch { }
+  const u = store.get('butler-img', null);
+  const s = document.createElement('div'); s.className = 'splash'; s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = `<span class="fig">${typeof u === 'string' && /^data:image\//.test(u) ? `<img class="bimg" src="${esc(u)}" alt="">` : BUTLER_SVG}</span><b>Butler</b><small>©2027 Thomas Schröder</small>`;
+  document.body.append(s);
+  setTimeout(() => { s.classList.add('out'); setTimeout(() => s.remove(), 450); }, 1500);
+}
+
 /* ---------- An wen geht eine Anfrage? ---------- */
 let myGroupIds = null;
 async function loadTargets() {
@@ -231,6 +373,7 @@ async function activate(username) {
   cache.products = cache.people = cache.groups = cache.tiles = cache.settings = null;
   myGroupIds = null;
   document.body.classList.toggle('big', isParent());
+  applyFont();
   listen();
   return true;
 }
@@ -274,6 +417,7 @@ function listen() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'photos' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'checkins' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'reward_claims' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tiles' }, () => { cache.tiles = null; softRefresh(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'requests' }, soundFor)
     .subscribe();
@@ -292,11 +436,27 @@ function softRefresh() {
 function header(title, back) {
   const switchBtn = isParent() && accounts().length > 1
     ? `<button class="btn sec small" data-act="switch">Wechseln</button>` : '';
+  const n = unreadTotal();
   return `<header class="top"><div class="in">
-    ${back ? `<a class="iconbtn" href="${back}" aria-label="Zurück">${IC.back}</a>` : `<span class="logo">${BUTLER}</span>`}
+    ${back ? `<a class="iconbtn" href="${back}" data-back aria-label="Zurück">${IC.back}</a>` : `<span class="logo">${BUTLER}</span>`}
     <b>${esc(title)}</b><span class="sp"></span>${switchBtn}
+    <button class="iconbtn bellbtn ${n ? 'has' : ''}" data-act="bell" aria-label="${n ? n + ' neue Nachrichten' : 'Keine neuen Nachrichten'}">${IC.bell}${n ? `<span class="dot">${n > 9 ? '9+' : n}</span>` : ''}</button>
     ${!isParent() ? `` : `<a class="iconbtn" href="#/profil" aria-label="Einstellungen">${IC.gear}</a>`}
-  </div></header>`;
+  </div></header>${n && !back ? `<a class="newbar" href="#/aufgabe/${unread.list[0].request_id}"><span class="ndot"></span>${n === 1 ? `Neue Nachricht von ${esc(name(unread.list[0].last_author))}: ${esc(unread.list[0].title)}` : `${n} neue Nachrichten – ${unread.list.length === 1 ? esc(unread.list[0].title) : 'bei ' + unread.list.length + ' Aufgaben'}`}</a>` : ''}`;
+}
+function bellDialog() {
+  const L = unread.list;
+  const d = dialog(`<form method="dialog"><div class="db"><h2>${L.length ? 'Neue Nachrichten' : 'Nichts Neues'}</h2>
+    ${L.length ? `<div class="list">${L.map(u => `<a class="card req" href="#/aufgabe/${u.request_id}" style="color:inherit;text-decoration:none"><span class="newdot">${u.n}</span><div class="grow"><h3>${esc(u.title)}</h3><div class="meta">${esc(name(u.last_author))} · ${ago(u.last_at)}</div></div></a>`).join('')}</div>`
+      : `<p class="muted">Sobald jemand zu einer Aufgabe schreibt, erscheint hier ein roter Punkt.</p>`}</div>
+    <div class="df">${L.length > 1 ? `<button type="button" class="btn ghost" data-allread>Alle gelesen</button>` : ''}<button class="btn" value="0">Schließen</button></div></form>`);
+  d.addEventListener('click', async e => {
+    if (e.target.closest('a')) { d.close(); return; }
+    if (e.target.closest('[data-allread]')) {
+      try { await Promise.all(L.map(u => rpc('mark_read', { p_id: u.request_id }))); } catch (err) { fail(err); }
+      d.close(); route(true);
+    }
+  });
 }
 IC.gear = I('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>');
 const TAB_ICONS = {
@@ -309,7 +469,7 @@ function tabs(cur, counts = {}) {
 }
 
 /* ---------- Router ---------- */
-async function route(soft) {
+async function route(soft, keepY) {
   const scrollY = window.scrollY;
   if (!CFG.url || !CFG.anonKey) return renderNoConfig();
   const h = location.hash.replace(/^#\/?/, '');
@@ -325,7 +485,8 @@ async function route(soft) {
   if (page === 'login') return renderLogin(arg === 'weitere');
   if (page === 'wer') return renderWho();
   try {
-    await Promise.all([people(), products(), tiles(), settings()]);
+    await Promise.all([people(), products(), tiles(), settings(), loadUnread()]);
+    applyButlerImg();
     await loadTargets();
     if (page === 'einkauf') await renderShop(arg);
     else if (page === 'neu') await renderNew(arg, arg2);
@@ -345,12 +506,23 @@ async function route(soft) {
     else if (page === 'notfall') await renderEmergency(+arg);
     else if (page === 'termine') await renderAppointments();
     else if (page === 'termin') await renderNewAppointment(arg);
+    else if (page === 'geschichten') await renderStories(arg);
     else if (isParent()) await renderParentHome();
     else await renderHelper('offen');
   } catch (e) { fail(e); }
-  if (soft) window.scrollTo(0, scrollY); else window.scrollTo(0, 0);
+  window.scrollTo(0, soft ? scrollY : keepY || 0);
 }
-window.addEventListener('hashchange', () => route());
+// Scrollposition: Filter-Knöpfe (data-keep) bleiben an der Stelle, „Zurück“ (data-back) springt dorthin, wo man war
+const scrollMem = {};
+let lastHash = location.hash, navMode = null;
+document.addEventListener('click', e => { const a = e.target.closest('a[data-keep], a[data-back]'); navMode = a ? ('keep' in a.dataset ? 'keep' : 'back') : null; }, true);
+window.addEventListener('hashchange', () => {
+  const y = window.scrollY;
+  scrollMem[lastHash] = y;
+  lastHash = location.hash;
+  const m = navMode; navMode = null;
+  route(false, m === 'keep' ? y : m === 'back' ? scrollMem[location.hash] || 0 : 0);
+});
 
 /* ---------- Ohne Einstellungen ---------- */
 function renderNoConfig() {
@@ -415,25 +587,29 @@ async function myRequests(all) {
 function reqCard(r, opts = {}) {
   const [st, cls] = statusOf(r);
   const who = r.assignee ? (isParent() ? `${esc(name(r.assignee))} kümmert sich darum` : `bei ${esc(name(r.assignee))}`) : '';
-  return `<a class="card req ${r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status) ? 'alarm' : ''}" href="${r.type === 'notfall' && isParent() ? '#/notfall/' : '#/aufgabe/'}${r.id}" style="color:inherit;text-decoration:none">
-    <span class="ic">${typeIcon(r.type)}</span>
+  const nu = unread.byId[r.id];
+  return `<a class="card req ${r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status) ? 'alarm' : ''} ${nu ? 'hasnew' : ''}" href="${r.type === 'notfall' && isParent() ? '#/notfall/' : '#/aufgabe/'}${r.id}" style="color:inherit;text-decoration:none">
+    <span class="ic">${typeIcon(r.type)}</span>${nu ? `<span class="newdot" title="Neue Nachricht">${nu.n}</span>` : ''}
     <div class="grow"><h3>${esc(r.title)}</h3>
       <div class="meta">${opts.from ? `von ${esc(name(r.created_by))}${r.entered_by ? ` (eingetragen von ${esc(name(r.entered_by))})` : ''} · ` : ''}${esc(dueText(r))}${r.status === 'offen' && !isParent() ? ` · ${ago(r.sent_at || r.created_at)}` : ''}</div>
       <div class="row" style="margin-top:6px;gap:8px"><span class="pill ${cls}">${st}</span>${who ? `<span class="muted" style="font-size:.9em">${who}</span>` : ''}
       ${!isParent() && r.status === 'offen' ? `<span class="pill gold">+${r.points} Punkte</span>` : ''}
       ${r.needs_license ? `<span class="pill">Führerschein</span>` : ''}
-      ${targetName(r) && r.status === 'offen' ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}</div>
-      ${opts.thumbs || ''}
+      ${targetName(r) && r.status === 'offen' ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}${nu ? `<span class="pill newpill">Neue Nachricht</span>` : ''}</div>
+      ${opts.thumbs || ''}${stampLine(r)}
     </div></a>`;
 }
 async function renderParentHome(all) {
   const T = cache.tiles.filter(t => tileVisible(t));
   const has = k => T.some(t => t.kind === k);
-  const [reqs, meds, appts, claims, checked, waste, photo] = await Promise.all([
+  const storiesOn = setting('stories_on');
+  const [reqs, meds, appts, claims, checked, waste, photo, asks] = await Promise.all([
     myRequests(all), has('medikamente') ? todaysMeds(me.id) : [], has('termine') ? upcomingAppointments(3) : [],
     setting('rewards_on') ? q(sb.from('reward_claims').select('*').eq('status', 'angefragt').order('created_at')) : [],
     has('checkin') ? q(sb.from('checkins').select('day').eq('profile_id', me.id).eq('day', todayKey())) : [],
-    has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null]);
+    has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null,
+    storiesOn ? q(sb.from('stories').select('*').eq('person', me.id).is('answered_at', null).order('created_at')) : []]);
+  const daily = storiesOn && !asks.length ? storyOfDay() : null;
   const sos = reqs.find(r => r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status));
   const toConfirm = reqs.filter(r => r.status === 'gemeldet');
   const rest = reqs.filter(r => r.status !== 'gemeldet');
@@ -441,6 +617,7 @@ async function renderParentHome(all) {
   const grid = T.filter(t => ['anfrage', 'einkauf', 'termine', 'abfall', 'nummern', 'dokumente', 'fotos'].includes(t.kind));
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig">${BUTLER}</span><div><h1>${greeting()}, ${esc(me.display_name)}.</h1><p class="muted">Womit darf ich Ihnen helfen?</p></div></div>
+    ${installHint()}
     ${has('notfall') ? (sos ? `<a class="sos" href="#/notfall/${sos.id}">${IC.notfall}<span><b>Notfall gemeldet</b><small>${sos.assignee ? esc(name(sos.assignee)) + ' kommt' : 'Ihre Familie ist alarmiert'}</small></span></a>`
       : `<button class="sos" data-act="sos">${IC.notfall}<span><b>Notfall</b><small>Sofort die Familie rufen</small></span></button>`) : ''}
     ${has('checkin') ? (checked.length ? `<div class="card okline">${IC.tick} Heute schon gemeldet: Ihnen geht es gut. Danke!</div>`
@@ -448,18 +625,22 @@ async function renderParentHome(all) {
     ${toConfirm.length ? `<h2 style="margin:6px 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:18px">${toConfirm.map(r => `<div class="card confirm">
       <div class="row"><span class="ic">${typeIcon(r.type)}</span><div class="grow"><h3>${esc(r.title)}</h3><p class="muted">${esc(name(r.assignee))} hat das erledigt. Stimmt das?</p></div></div>
       <div class="row"><button class="btn ok" data-confirm="${r.id}">${IC.tick} Ja, erledigt</button><a class="btn ghost" href="#/aufgabe/${r.id}">Ansehen</a></div></div>`).join('')}</div>` : ''}
+    ${asks.map(st => `<div class="card storyask"><div class="row"><span class="ic">${IC.chat}</span><div class="grow"><small class="muted">${esc(name(st.asked_by))} fragt Sie:</small><h3>${esc(st.question)}</h3></div></div>
+      <div class="row"><button class="btn" data-story="${st.id}">${IC.mic} Antworten</button></div></div>`).join('')}
     ${claims.map(c => `<div class="card confirm" style="margin-bottom:14px"><div class="row"><span class="ic">${IC.gift}</span><div class="grow"><h3>${esc(name(c.profile_id))} möchte einlösen</h3><p>${esc(c.title)}</p></div></div>
       <div class="row"><button class="btn ok" data-claim="${c.id}" data-ok="1">Ja, eingelöst</button><button class="btn ghost" data-claim="${c.id}" data-ok="0">Nein</button></div></div>`).join('')}
     ${wx || waste.length ? `<div class="infos">${wx ? `<div class="card wx" id="wx" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
       ${waste.length ? `<a class="card wastecard" href="#/abfall">${IC.trash}<div><b>${esc(fmtDay(waste[0].day + 'T12:00'))}</b><div class="bins">${waste[0].bins.map(b => `<span class="bin" style="--c:${esc(b.color)}">${esc(b.name)}</span>`).join('')}</div></div></a>` : ''}</div>` : ''}
     ${has('medikamente') ? medCard(meds) : ''}
     <div class="tiles">${grid.map(t => tileLink(t)).join('')}</div>
+    ${daily ? `<div class="card storyask daily"><div class="row"><span class="ic">${IC.chat}</span><div class="grow"><small class="muted">Frage des Tages für die Enkel</small><h3>${esc(daily.text)}</h3></div>
+      <button class="btn sec small" data-daily="${daily.i}">Erzählen</button></div></div>` : ''}
     ${photo ? `<div class="row between" style="margin:28px 0 12px"><h2>Neu auf der Fotowand</h2><a class="btn ghost small" href="#/fotos">Alle Fotos</a></div>
       <a class="card photocard" href="#/fotos"><img src="${esc(photo.url)}" alt=""><span>${esc(photo.caption || '')}<small class="muted"> · ${esc(name(photo.created_by))}, ${ago(photo.created_at)}</small></span></a>` : ''}
     ${appts.length ? `<div class="row between" style="margin:28px 0 12px"><h2>Nächste Termine</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
       <div class="list">${appts.map(apptCard).join('')}</div>` : ''}
     <div class="row between" style="margin:28px 0 12px"><h2>${all ? 'Alle Ihre Anfragen' : 'Ihre offenen Anfragen'}</h2>
-      <a class="btn ghost small" href="${all ? '#/' : '#/anfragen'}">${all ? 'Nur offene' : 'Alle zeigen'}</a></div>
+      <a class="btn ghost small" data-keep href="${all ? '#/' : '#/anfragen'}">${all ? 'Nur offene' : 'Alle zeigen'}</a></div>
     <div class="list">${rest.length ? rest.map(r => reqCard(r)).join('') : `<div class="card empty">Im Moment ist nichts offen.</div>`}</div>
   </main>`;
   bindHeader();
@@ -470,7 +651,12 @@ async function renderParentHome(all) {
       if (b.dataset.act === 'sos') return sosDialog();
       if (b.dataset.act === 'checkin') { await rpc('checkin'); confetti(); toast('Danke! Ihre Familie weiß Bescheid.'); return route(true); }
       if (b.dataset.med) return toggleMed(b);
-      if (b.dataset.confirm) { await rpc('complete_request', { p_id: +b.dataset.confirm }); confetti(); toast('Abgehakt. Danke!'); return route(true); }
+      if (b.dataset.confirm) {
+        const r = await rpc('complete_request', { p_id: +b.dataset.confirm }); confetti(); await route(true);
+        return r?.assignee ? thanksDialog(r) : toast('Abgehakt. Danke!');
+      }
+      if (b.dataset.story) return storyAnswerDialog(asks.find(x => x.id === +b.dataset.story));
+      if (b.dataset.daily) return storyAnswerDialog({ question: STORY_Q[+b.dataset.daily].text, daily: true });
       if (b.dataset.claim) { await rpc('settle_claim', { p_id: +b.dataset.claim, p_ok: b.dataset.ok === '1' }); if (b.dataset.ok === '1') confetti(); return route(true); }
     } catch (err) { fail(err); }
   };
@@ -478,11 +664,15 @@ async function renderParentHome(all) {
 function tileLink(t, forId) {
   const f = forId ? '/' + forId : '';
   const href = { anfrage: '#/neu/' + t.key + f, einkauf: '#/einkauf' + f, termine: forId ? '#/termin/' + forId : '#/termine', abfall: '#/abfall', nummern: '#/nummern', dokumente: '#/dokumente', fotos: '#/fotos' }[t.kind] || '#/';
-  return `<a class="tile ${t.kind === 'einkauf' ? 'main' : ''}" href="${href}"><span class="ic">${IC[t.icon] || IC.sonst}</span><b>${esc(t.title)}</b><span>${esc(t.subtitle)}</span></a>`;
+  return `<a class="tile ${t.kind === 'einkauf' ? 'main' : ''}" href="${href}"><span class="ic">${tileImg(t) || IC[t.icon] || IC.sonst}</span><b>${esc(t.title)}</b><span>${esc(t.subtitle)}</span></a>`;
 }
+const tileImg = t => typeof t?.fields?.img === 'string' && /^data:image\//.test(t.fields.img) ? `<img class="timg" src="${esc(t.fields.img)}" alt="">` : '';
 function bindHeader() {
   const s = $('[data-act=switch]');
   if (s) s.onclick = () => { location.hash = '#/wer'; };
+  const b = $('[data-act=bell]');
+  if (b) b.onclick = e => { e.stopPropagation(); bellDialog(); };
+  bindInstallHint();
 }
 
 /* ---------- Laden: Einkaufen mit Bildern ---------- */
@@ -494,10 +684,11 @@ async function renderShop(forId) {
   const P = cache.products;
   const inList = Object.fromEntries(items.filter(i => i.product_id).map(i => [i.product_id, i]));
   const frequent = await frequentProducts();
-  const cats = [...(frequent.length ? [['oft', 'Oft gekauft']] : []), ...CATS];
+  const cats = [...(frequent.length ? [['oft', 'Oft gekauft']] : []), ['alle', 'Alle Artikel'], ...CATS];
   if (!cats.find(c => c[0] === shopCat)) shopCat = cats[0][0];
   const term = shopSearch.trim().toLowerCase();
-  const shown = Object.values(P).filter(p => p.active && (term ? p.name.toLowerCase().includes(term) : shopCat === 'oft' ? frequent.includes(p.id) : p.category === shopCat));
+  let shown = Object.values(P).filter(p => p.active && (term ? p.name.toLowerCase().includes(term) : shopCat === 'oft' ? frequent.includes(p.id) : shopCat === 'alle' ? true : p.category === shopCat));
+  if (shopCat === 'alle' && !term) shown = shown.sort((a, b) => a.name.localeCompare(b.name, 'de'));
   const count = items.reduce((s, i) => s + i.qty, 0);
   const sent = list.status !== 'entwurf';
 
@@ -512,7 +703,7 @@ async function renderShop(forId) {
         <button class="prod" data-custom style="justify-content:center;align-items:center;text-align:center;min-height:180px"><span class="ic" style="width:56px;height:56px;border-radius:16px;background:var(--tint);display:grid;place-items:center;font-size:32px;color:var(--brand)">+</span><b>Etwas anderes</b><small>selbst eintippen</small></button>
       </div>
     </section>
-    <aside class="card basket" id="basket"><h2>Ihr Einkaufszettel</h2>
+    <aside class="card basket" id="basket"><div class="row between"><h2>Ihr Einkaufszettel</h2>${items.length ? `<button class="btn ghost small" data-print>${IC.print} Drucken</button>` : ''}</div>
       ${items.length ? items.map(i => {
         const p = itemProduct(i);
         return `<div class="item">${art(p)}<div class="nm">${esc(p?.name)}<br><small class="muted">${esc(p?.size || i.note || '')}</small></div>
@@ -529,6 +720,7 @@ async function renderShop(forId) {
     const t = e.target.closest('button'); if (!t) return;
     try {
       if ('basket' in t.dataset) { $('#basket').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+      if ('print' in t.dataset) return printShopping({ ...list, created_by: forId || list.created_by }, items);
       if (t.dataset.cat) { shopCat = t.dataset.cat; return route(true); }
       if (t.dataset.add) {
         const ex = inList[t.dataset.add];
@@ -661,40 +853,53 @@ async function renderRequest(id) {
   const canCancel = ['offen', 'uebernommen'].includes(r.status) && (r.created_by === me.id || r.entered_by === me.id || isAdmin() || (isParent() && parentsIds.includes(r.created_by)));
   const [st, cls] = statusOf(r);
   const audio = r.audio_path ? await signedUrl(r.audio_path).catch(() => '') : '';
+  const media = await signedUrls([...comments.map(c => c.audio_path), r.receipt_path].filter(Boolean)).catch(() => ({}));
   const bought = items.filter(i => i.bought).length;
   const back = isParent() ? '#/' : mine ? '#/meine' : '#/';
+  const newSince = unread.byId[id] ? Date.now() : 0;
+  if (unread.byId[id]) { delete unread.byId[id]; unread.list = unread.list.filter(u => u.request_id !== id); }
+  rpc('mark_read', { p_id: id }).catch(() => { });
+  const calls = setting('call_buttons');
+  const phoneOf = pid => cache.people[pid]?.phone;
+  const callTo = [];
+  if (calls && !isParent() && phoneOf(r.created_by) && r.created_by !== me.id) callTo.push(r.created_by);
+  if (calls && r.assignee && r.assignee !== me.id && phoneOf(r.assignee) && (isParent() || isAdmin() || r.created_by === me.id || r.entered_by === me.id)) callTo.push(r.assignee);
+  const canThank = r.status === 'erledigt' && r.assignee && r.assignee !== me.id && (isParent() || isAdmin() || r.created_by === me.id || r.entered_by === me.id);
 
   app().innerHTML = header(typeTitle(r.type), back) + `<main class="wrap" style="max-width:820px"><div class="stack">
     <div class="card stack">
       <div class="row"><span class="pill ${cls}">${st}</span>${!isParent() ? `<span class="pill gold">${r.points} Punkte</span>` : ''}${r.needs_license ? '<span class="pill">Führerschein nötig</span>' : ''}${r.store ? `<span class="pill">${esc(STORES[r.store] || r.store)}</span>` : ''}${targetName(r) ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}</div>
       <h1>${esc(r.title)}</h1>
       <p class="muted">Von ${esc(name(r.created_by))}${r.entered_by ? ` (eingetragen von ${esc(name(r.entered_by))})` : ''} · ${esc(dueText(r))}${r.assignee ? ` · ${isParent() ? esc(name(r.assignee)) + ' kümmert sich darum' : 'übernommen von ' + esc(name(r.assignee))}` : ''}</p>
+      ${stampLine(r)}
       ${r.note ? `<p style="white-space:pre-wrap">${esc(r.note)}</p>` : ''}
       ${audio ? `<div><small class="muted">Sprachnachricht</small><audio controls preload="none" src="${esc(audio)}" style="width:100%"></audio></div>` : ''}
       ${r.status === 'gemeldet' ? `<div class="forbox">${esc(name(r.assignee))} hat die Aufgabe als erledigt gemeldet${r.reported_at ? ' (' + ago(r.reported_at) + ')' : ''}.${canConfirm(r) ? ' Bitte abhaken, wenn alles passt.' : ' Jetzt fehlt nur noch der Haken vom Auftraggeber.'}</div>` : ''}
-      ${!isParent() && cache.people[r.created_by]?.phone ? `<a class="btn sec" href="tel:${esc(cache.people[r.created_by].phone.replace(/[^0-9+]/g, ''))}">${IC.phone} ${esc(name(r.created_by))} anrufen</a>` : ''}
+      ${callTo.length ? `<div class="row">${callTo.map(pid => `<a class="btn sec" href="${esc(telHref(phoneOf(pid)))}">${IC.phone} ${esc(name(pid))} anrufen</a>`).join('')}</div>` : ''}
+      ${canThank ? `<button class="btn ${r.thanked_at ? 'ghost small' : 'ok big'}" data-thanks style="align-self:flex-start">${IC.heart} ${r.thanked_at ? 'Noch einmal Danke sagen' : 'Danke sagen'}</button>` : ''}
       <div class="row">
         ${!isParent() && r.status === 'offen' && (isForMe(r) || r.type === 'notfall') ? `<button class="btn ok" data-act="take">Ich übernehme das</button>` : ''}
         ${mine && r.status === 'uebernommen' ? `<button class="btn ok" data-act="report">${IC.tick} Ich bin fertig</button>` : ''}
+        ${mine && r.status === 'uebernommen' ? `<button class="btn sec" data-act="ics">${IC.cal} In meinen Kalender</button>` : ''}
         ${(mine || isAdmin()) && r.status === 'uebernommen' ? `<button class="btn warn" data-act="giveback">Abgeben</button>` : ''}
         ${canConfirm(r) ? `<button class="btn ${r.status === 'gemeldet' ? 'ok' : 'sec'}" data-act="confirm">${IC.tick} ${r.status === 'gemeldet' ? 'Ja, erledigt – abhaken' : 'Ist erledigt – abhaken'}</button>` : ''}
         ${isParent() && r.type === 'einkauf' && ['offen', 'uebernommen'].includes(r.status) ? `<a class="btn sec" href="#/einkauf">Zettel ergänzen</a>` : ''}
         ${canCancel ? `<button class="btn red" data-act="cancel">${isParent() || r.created_by === me.id ? 'Zurückziehen' : 'Absagen'}</button>` : ''}
       </div>
     </div>
-    ${r.type === 'einkauf' ? `<div class="card"><div class="row between"><h2>Einkaufszettel</h2>${!isParent() ? `<span class="pill ${bought === items.length && items.length ? 'ok' : ''}">${bought} von ${items.length} im Wagen</span>` : ''}</div>
+    ${r.type === 'einkauf' ? `<div class="card"><div class="row between"><h2>Einkaufszettel</h2><span class="row" style="gap:8px">${!isParent() ? `<span class="pill ${bought === items.length && items.length ? 'ok' : ''}">${bought} von ${items.length} im Wagen</span>` : ''}<button class="btn ghost small" data-act="print">${IC.print} Drucken</button></span></div>
       <div class="list" style="margin-top:12px">${items.map(i => {
         const p = itemProduct(i);
         const canTick = mine && ['uebernommen', 'gemeldet'].includes(r.status);
         return `<button class="buy" ${canTick ? `data-buy="${i.id}"` : 'disabled'} aria-pressed="${i.bought}">${art(p)}
           <span class="grow"><b>${i.qty} × ${esc(p?.name)}</b><br><small class="muted">${esc([p?.size, i.note].filter(Boolean).join(' · '))}</small></span>
           ${canTick || i.bought ? `<span class="tick">${i.bought ? IC.tick : ''}</span>` : ''}</button>`;
-      }).join('')}</div></div>` : ''}
+      }).join('')}</div>
+      ${r.receipt_path && media[r.receipt_path] ? `<div class="receipt"><h3>${IC.receipt} Kassenbon</h3><a href="${esc(media[r.receipt_path])}" target="_blank" rel="noopener"><img src="${esc(media[r.receipt_path])}" alt="Kassenbon" loading="lazy"></a></div>`
+        : mine && ['gemeldet', 'erledigt'].includes(r.status) ? `<button class="btn ghost" data-act="bon" style="margin-top:12px">${IC.cam} Kassenbon hinzufügen</button>` : ''}</div>` : ''}
     <div class="card stack"><h2>Nachrichten</h2>
-      ${comments.length ? comments.map(c => `<div class="cm"><small>${esc(name(c.author))} · ${ago(c.created_at)}</small><div style="white-space:pre-wrap">${esc(c.body)}</div></div>`).join('') : '<p class="muted">Noch keine Nachrichten.</p>'}
+      ${comments.length ? comments.map(c => `<div class="cm ${newSince && c.author !== me.id && c === comments[comments.length - 1] ? 'fresh' : ''}"><small>${esc(name(c.author))} · ${ago(c.created_at)}</small><div style="white-space:pre-wrap">${esc(c.body)}</div>${c.audio_path && media[c.audio_path] ? `<audio controls preload="none" src="${esc(media[c.audio_path])}" style="width:100%;margin-top:6px"></audio>` : ''}</div>`).join('') : '<p class="muted">Noch keine Nachrichten.</p>'}
       <form id="cf" class="row"><input class="in-f grow" id="ct" maxlength="2000" placeholder="${isParent() ? 'Eine Nachricht schreiben' : 'z. B. Bin um 15 Uhr da'}" aria-label="Nachricht"><button class="btn">Senden</button></form>
-      ${!isParent() && r.status === 'erledigt' ? '' : ''}
-      ${isParent() && r.status === 'erledigt' ? `<button class="btn sec" data-thanks>${IC.heart} Danke sagen</button>` : ''}
     </div></div></main>`;
   bindHeader();
 
@@ -711,21 +916,29 @@ async function renderRequest(id) {
         await q(sb.from('shopping_items').update({ bought: !it.bought }).eq('id', it.id));
         return route(true);
       }
-      if ('thanks' in b.dataset) {
-        await q(sb.from('comments').insert({ request_id: id, body: '❤️ Vielen Dank!' }));
-        confetti(); return route(true);
-      }
+      if ('thanks' in b.dataset) return thanksDialog(r);
       const act = b.dataset.act;
       if (act === 'take') {
-        await rpc('take_request', { p_id: id }); confetti(); toast('Super, danke! Die Aufgabe gehört jetzt dir.'); return route(true);
+        const t = await rpc('take_request', { p_id: id }); confetti(); await route(true);
+        const d = dialog(`<form method="dialog"><div class="db center-text"><h2>Super, danke!</h2><p>Die Aufgabe gehört jetzt dir.</p>
+          <p class="muted">Soll sie mit Erinnerung in deinen Handy-Kalender?</p></div>
+          <div class="df"><button class="btn ghost" value="0">Nein, danke</button><button class="btn" value="1">${IC.cal} In meinen Kalender</button></div></form>`);
+        d.addEventListener('close', () => { if (d.returnValue === '1') downloadIcs(requestIcs(t || r)); });
+        return;
       }
+      if (act === 'ics') return downloadIcs(requestIcs(r));
+      if (act === 'print') return printShopping(r, items);
+      if (act === 'bon') return receiptDialog(r, false);
       if (act === 'report') {
         if (r.type === 'einkauf' && bought < items.length && !(await ask('Nicht alles im Wagen', `${items.length - bought} Artikel sind noch nicht abgehakt. Trotzdem als fertig melden?`, 'Ja, fertig', 'Zurück'))) return;
+        if (r.type === 'einkauf' && !r.receipt_path) return receiptDialog(r, true);
         await rpc('report_done', { p_id: id }); confetti(); toast(`Super! ${name(r.created_by)} hakt es noch ab, dann gibt es die Punkte.`); return route(true);
       }
       if (act === 'confirm') {
         if (r.status !== 'gemeldet' && !(await ask('Als erledigt abhaken?', r.assignee ? `${name(r.assignee)} hat noch nicht „fertig“ gemeldet.` : 'Niemand hatte die Aufgabe übernommen.', 'Ja, abhaken', 'Zurück'))) return;
-        await rpc('complete_request', { p_id: id }); confetti(); toast(r.assignee ? `Abgehakt. ${name(r.assignee)} bekommt Bescheid.` : 'Abgehakt.'); return route(true);
+        const done = await rpc('complete_request', { p_id: id }); confetti(); await route(true);
+        if (done?.assignee && done.assignee !== me.id) return thanksDialog(done);
+        toast('Abgehakt.'); return;
       }
       if (act === 'giveback') {
         const d = dialog(`<form method="dialog"><div class="db"><h2>Aufgabe abgeben?</h2><p class="muted">Sie geht zurück an alle Helfer. Kein Problem, das passiert.</p>
@@ -743,6 +956,33 @@ async function renderRequest(id) {
       }
     } catch (err) { fail(err); }
   };
+}
+
+// Kassenbon fotografieren (beim Fertigmelden eines Einkaufs oder später)
+function receiptDialog(r, thenReport) {
+  const d = dialog(`<form method="dialog"><div class="db"><h2>${IC.receipt} Kassenbon fotografieren</h2>
+    <p class="muted">Dann sehen ${esc(name(r.created_by))} und die Familie, was der Einkauf gekostet hat.</p>
+    <label class="btn sec wide filebtn">${IC.cam} Foto aufnehmen oder auswählen<input id="bf" type="file" accept="image/*" capture="environment" hidden></label>
+    <img id="bpv" alt="" style="display:none;width:100%;border-radius:14px;margin-top:10px"></div>
+    <div class="df">${thenReport ? `<button class="btn ghost" value="2" formnovalidate>Ohne Bon fertig</button>` : `<button class="btn ghost" value="0" formnovalidate>Abbrechen</button>`}<button class="btn ok" value="1">${thenReport ? 'Mit Bon fertig melden' : 'Speichern'}</button></div></form>`);
+  let blob = null;
+  d.querySelector('#bf').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    try { blob = await shrinkImage(f, 2000); const pv = d.querySelector('#bpv'); pv.src = URL.createObjectURL(blob); pv.style.display = ''; } catch (err) { fail(err); }
+  };
+  d.querySelector('form').addEventListener('submit', async ev => {
+    const v = ev.submitter?.value;
+    if (v === '0') return;
+    ev.preventDefault();
+    if (v === '1' && !blob) return toast('Bitte erst den Kassenbon fotografieren.', true);
+    ev.submitter.disabled = true;
+    try {
+      if (blob) await rpc('set_receipt', { p_id: r.id, p_path: await uploadFile(`bon/${me.id}/${rid()}.jpg`, blob, 'image/jpeg') });
+      if (thenReport) { await rpc('report_done', { p_id: r.id }); confetti(); toast(`Super! ${name(r.created_by)} hakt es noch ab, dann gibt es die Punkte.`); }
+      else toast('Kassenbon gespeichert.');
+      d.close(); route(true);
+    } catch (err) { fail(err); ev.submitter.disabled = false; }
+  });
 }
 
 /* ---------- Helfer ---------- */
@@ -766,7 +1006,8 @@ async function renderHelper(tab) {
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig" style="width:72px;height:72px">${BUTLER}</span><div><h1>${tab === 'meine' ? 'Deine Aufgaben' : `Hallo ${esc(firstName)}!`}</h1>
     <p class="muted">${tab === 'meine' ? (mine.length ? 'Das hast du übernommen. Wenn du fertig bist, tippe auf „Ich bin fertig“. Abhaken macht der Auftraggeber.' : '') : open.length ? `${open.length} ${open.length === 1 ? 'Aufgabe wartet' : 'Aufgaben warten'} auf jemanden.` : 'Gerade ist alles versorgt.'}</p></div></div>
-    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(p.display_name)).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a></div>` : ''}
+    ${tab === 'offen' ? installHint() : ''}
+    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(p.display_name)).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a>${setting('stories_on') ? `<a class="btn ghost" href="#/geschichten">${IC.chat} Oma und Opa fragen</a>` : ''}</div>` : ''}
     ${toConfirm.length && tab === 'offen' ? `<h2 style="margin:0 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:22px">${toConfirm.map(r => reqCard(r, { from: true })).join('')}</div>` : ''}
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
     <div class="list">${list.length ? list.map(r => reqCard(r, { from: true, thumbs: thumbs(r) })).join('') :
@@ -785,7 +1026,7 @@ async function renderOrder(forId) {
   const T = cache.tiles.filter(t => t.active && ['anfrage', 'einkauf', 'termine'].includes(t.kind));
   app().innerHTML = header('Für Oma und Opa eintragen', '#/') + `<main class="wrap" style="max-width:900px"><div class="stack">
     <p class="muted">Wenn Oma oder Opa anrufen, trägst du die Aufgabe hier für sie ein. Sie läuft dann genau so, als hätten sie sie selbst geschickt. Abhaken können danach sie, du und der Admin.</p>
-    ${ps.length ? `<label class="f">Für wen?</label><div class="chips">${ps.map(p => `<a class="chip" href="#/auftrag/${p.id}" aria-pressed="${cur?.id === p.id}">${esc(p.display_name)}</a>`).join('')}</div>` : '<div class="card empty">Es gibt noch keine Benutzer mit der Rolle Oma/Opa.</div>'}
+    ${ps.length ? `<label class="f">Für wen?</label><div class="chips">${ps.map(p => `<a class="chip" data-keep href="#/auftrag/${p.id}" aria-pressed="${cur?.id === p.id}">${esc(p.display_name)}</a>`).join('')}</div>` : '<div class="card empty">Es gibt noch keine Benutzer mit der Rolle Oma/Opa.</div>'}
     ${cur ? `<h2 style="margin-top:22px">Was braucht ${esc(cur.display_name)}?</h2><div class="tiles">${T.map(t => tileLink(t, cur.id)).join('')}</div>` : ''}
   </div></main>` + tabs('offen');
   bindHeader();
@@ -887,7 +1128,14 @@ async function renderProfile() {
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   app().innerHTML = header(isParent() ? 'Einstellungen' : 'Ich', isParent() ? '#/' : '') + `<main class="wrap" style="max-width:720px"><div class="stack">
-    <div class="card"><h2>${esc(me.display_name)}</h2><p class="muted">Angemeldet als „${esc(me.username)}“ · ${me.role === 'eltern' ? 'Oma/Opa' : me.role === 'admin' ? 'Admin' : 'Helfer'}${me.has_license ? ' · Führerschein' : ''}</p></div>
+    <div class="card row">${avatar(me.id, 64)}<div style="flex:1 1 170px"><h2>${esc(me.display_name)}</h2><p class="muted">Angemeldet als „${esc(me.username)}“ · ${me.role === 'eltern' ? 'Oma/Opa' : me.role === 'admin' ? 'Admin' : 'Helfer'}${me.has_license ? ' · Führerschein' : ''}</p></div>
+      <label class="btn ghost small filebtn">${IC.cam} ${me.avatar ? 'Foto ändern' : 'Mein Foto'}<input type="file" accept="image/*" data-avatar hidden></label></div>
+    <div class="card stack"><h2>Schriftgröße</h2>
+      <p class="muted">Gilt nur auf diesem Gerät.</p>
+      <div class="chips" data-group="font">${['Normal', 'Groß', 'Sehr groß'].map((l, i) => `<button type="button" class="chip" data-v="${i}" aria-pressed="${i === store.get(FONT_KEY, 0)}">${l}</button>`).join('')}</div></div>
+    <div class="card stack"><h2>Butler auf den Startbildschirm</h2>
+      <p class="muted">${isStandalone() ? 'Der Butler liegt auf diesem Gerät schon auf dem Startbildschirm.' : 'Dann öffnet sich der Butler wie eine App, mit eigenem Symbol.'}</p>
+      ${isStandalone() ? '' : `<button class="btn sec" data-act="install" style="align-self:flex-start">${IC.home} So geht es</button>`}</div>
     <div class="card stack"><h2>Benachrichtigungen</h2>
       ${ios && !standalone ? `<p>Auf iPhone und iPad gehen Benachrichtigungen nur, wenn der Butler auf dem Home-Bildschirm liegt: unten auf <b>Teilen</b> tippen, dann <b>Zum Home-Bildschirm</b>. Danach den Butler von dort öffnen.</p>` : ''}
       <p>${pushState === 'on' ? 'Dieses Gerät bekommt Benachrichtigungen.' : pushState === 'denied' ? 'Benachrichtigungen sind in den Geräte-Einstellungen blockiert.' : pushState === 'unsupported' ? 'Dieses Gerät oder dieser Browser kann keine Benachrichtigungen empfangen.' : pushState === 'nokey' ? 'Benachrichtigungen sind noch nicht eingerichtet (Admin: Verwalten → Benachrichtigungen).' : 'Dieses Gerät bekommt noch keine Benachrichtigungen.'}</p>
@@ -903,16 +1151,28 @@ async function renderProfile() {
       <p class="muted">Angemeldet: ${accounts().map(a => esc(a.username)).join(', ')}</p>
       <div class="row"><a class="btn sec" href="#/login/weitere">Weitere Person anmelden</a>${accounts().length > 1 ? `<a class="btn sec" href="#/wer">Person wechseln</a>` : ''}
       <button class="btn ghost" data-act="logout">${esc(me.display_name)} abmelden</button></div></div>
-    <p class="muted" style="text-align:center">Butler · Version 4</p>
+    <p class="muted" style="text-align:center">Butler · Version 5<br><small>©2027 Thomas Schröder</small></p>
   </div></main>` + (isParent() ? '' : tabs('profil'));
   bindHeader();
+  const av = $('[data-avatar]');
+  av.onchange = async () => {
+    const f = av.files[0]; if (!f) return;
+    try {
+      const url = await blobToDataURL(await shrinkImage(f, 240));
+      await q(sb.from('profiles').update({ avatar: url }).eq('id', me.id));
+      me.avatar = url; cache.people = null; toast('Foto gespeichert.'); route(true);
+    } catch (err) { fail(err); }
+  };
   app().onclick = async e => {
+    const fc = e.target.closest('[data-group=font] .chip');
+    if (fc) { store.set(FONT_KEY, +fc.dataset.v); applyFont(); fc.parentElement.querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === fc)); return; }
     const c = e.target.closest('[data-group=snd] .chip');
     if (c) { store.set(SOUND_KEY, c.dataset.v); c.parentElement.querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === c)); playSound(c.dataset.v); return; }
     const b = e.target.closest('[data-act]'); if (!b) return;
     try {
       if (b.dataset.act === 'snd-test') return playSound(soundChoice(), true);
       if (b.dataset.act === 'logout') return logout();
+      if (b.dataset.act === 'install') return installDialog();
       if (b.dataset.act === 'push-on') { await subscribePush(); toast('Eingeschaltet.'); return route(true); }
       if (b.dataset.act === 'push-off') { await unsubscribePush(); toast('Ausgeschaltet.'); return route(true); }
       if (b.dataset.act === 'push-test') {
@@ -979,6 +1239,8 @@ async function renderAdmin(section) {
   if (section === 'abfall') return adminWaste();
   if (section === 'wiederkehrend') return adminRecurring();
   if (section === 'ha') return adminHA();
+  if (section === 'bilder') return adminImages();
+  if (section === 'funktionen') return adminFeatures();
   app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:900px"><div class="tiles">
     <a class="tile" href="#/admin/benutzer"><span class="ic">${IC.besuch}</span><b>Benutzer und Familien</b><span>Anlegen, Passwort, Führerschein, Gruppen</span></a>
     <a class="tile" href="#/admin/kacheln"><span class="ic">${IC.grid}</span><b>Kacheln und Felder</b><span>Was Oma und Opa sehen, Führerschein, Punkte</span></a>
@@ -995,6 +1257,8 @@ async function renderAdmin(section) {
     <a class="tile" href="#/termine"><span class="ic">${IC.cal}</span><b>Termine</b><span>Arzttermine eintragen, Fahrdienst</span></a>
     <a class="tile" href="#/admin/push"><span class="ic">${IC.bell}</span><b>Benachrichtigungen</b><span>Einmalig einrichten</span></a>
     <a class="tile" href="#/admin/ha"><span class="ic">${IC.home}</span><b>Home Assistant</b><span>Anzeige im Smart Home</span></a>
+    <a class="tile" href="#/admin/bilder"><span class="ic">${IC.image}</span><b>Bilder</b><span>Butler, Kacheln und Fotos der Personen austauschen</span></a>
+    <a class="tile" href="#/admin/funktionen"><span class="ic">${IC.toggle}</span><b>Weitere Funktionen</b><span>Anrufknöpfe, Danke-Bonus, Geschichten-Fragen</span></a>
   </div></main>` + tabs('admin');
   bindHeader();
 }
@@ -1326,7 +1590,7 @@ async function renderAppointments() {
   rows.forEach(a => (byDay[dayKey(a.starts_at)] ||= []).push(a));
   const back = isParent() ? '#/' : isAdmin() ? '#/admin' : '#/';
   app().innerHTML = header('Termine', back) + `<main class="wrap" style="max-width:820px"><div class="stack">
-    <div class="row between"><h1>Termine</h1><a class="btn" href="#/termin">Neuer Termin</a></div>
+    <div class="row between"><h1>Termine</h1><div class="row">${rows.length ? `<button class="btn ghost" data-print>${IC.print} Drucken</button>` : ''}<a class="btn" href="#/termin">Neuer Termin</a></div></div>
     ${rows.length ? Object.values(byDay).map(list => `<h2 style="margin-top:22px">${esc(fmtDay(list[0].starts_at))}</h2>
       ${list.map(a => `<div class="card stack">
         <div class="row between"><h3>${fmtTime(a.starts_at)} Uhr · ${esc(a.title)}</h3>${!isParent() || a.person !== me.id ? `<span class="pill">${esc(name(a.person))}</span>` : ''}</div>
@@ -1335,12 +1599,16 @@ async function renderAppointments() {
         <div class="row">${a.depart_at ? `<span class="pill">Abfahrt ${fmtTime(a.depart_at)} Uhr</span>` : ''}
           ${a.ride ? (a.ride.status === 'uebernommen' ? `<span class="pill ok">Es fährt ${esc(name(a.ride.assignee))}</span>` : a.ride.status === 'offen' ? '<span class="pill warn">Fahrer wird gesucht</span>' : '') : ''}
           <span class="sp grow"></span>
+          <button class="btn ghost small" data-ics="${a.id}">${IC.cal} In meinen Kalender</button>
           ${a.request_id ? `<a class="btn sec small" href="#/aufgabe/${a.request_id}">Fahrt ansehen</a>` : ''}
           <button class="btn red small" data-cancel="${a.id}">Absagen</button></div>
       </div>`).join('')}`).join('') : `<div class="card empty"><span class="fig">${BUTLER}</span>Keine Termine eingetragen.</div>`}
   </div></main>` + (isParent() ? '' : tabs(isAdmin() ? 'admin' : 'offen'));
   bindHeader();
   app().onclick = async e => {
+    if (e.target.closest('[data-print]')) return printDoc('Termine', Object.values(byDay).map(list => `<h2>${esc(fmtDay(list[0].starts_at))}</h2><table class="ptable"><tbody>${list.map(a => `<tr><td><b>${fmtTime(a.starts_at)} Uhr</b></td><td><b>${esc(a.title)}</b>${a.place ? '<br>' + esc(a.place) : ''}${a.note ? '<br><small>' + esc(a.note) + '</small>' : ''}</td><td>${esc(name(a.person))}${a.depart_at ? '<br>Abfahrt ' + fmtTime(a.depart_at) + ' Uhr' : ''}${a.ride?.assignee ? '<br>Es fährt ' + esc(name(a.ride.assignee)) : ''}</td></tr>`).join('')}</tbody></table>`).join(''));
+    const ic = e.target.closest('[data-ics]');
+    if (ic) { const a = rows.find(x => x.id === +ic.dataset.ics); return downloadIcs(icsFor(a.title + (a.person !== me.id ? ' (' + name(a.person) + ')' : ''), a.depart_at || a.starts_at, { uid: 'a' + a.id, place: a.place, note: [a.depart_at ? 'Abfahrt ' + fmtTime(a.depart_at) + ' Uhr, Termin ' + fmtTime(a.starts_at) + ' Uhr' : '', a.note].filter(Boolean).join('\n'), minutes: a.depart_at ? Math.max(30, (new Date(a.starts_at) - new Date(a.depart_at)) / 60e3 + 60) : 60, remind: 60 })); }
     const b = e.target.closest('[data-cancel]'); if (!b) return;
     const a = rows.find(x => x.id === +b.dataset.cancel);
     if (!(await ask('Termin absagen?', a.request_id ? 'Die Fahrt wird dann auch abgesagt.' : 'Der Termin wird entfernt.', 'Ja, absagen', 'Nein', true))) return;
@@ -1424,7 +1692,7 @@ async function uploadVoice(blob) {
   return uploadFile(`voice/${me.id}/${rid()}.${ext}`, blob, blob.type || 'audio/mp4');
 }
 // Fotos vor dem Hochladen verkleinern (schneller und spart Speicher)
-function shrinkImage(file, max = 1600) {
+function shrinkImage(file, max = 1600, keepPng) {
   return new Promise((res, rej) => {
     const img = new Image(), u = URL.createObjectURL(file);
     img.onload = () => {
@@ -1432,7 +1700,8 @@ function shrinkImage(file, max = 1600) {
       const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(u);
-      c.toBlob(b => b ? res(b) : rej(new Error('Bild konnte nicht gelesen werden')), 'image/jpeg', .85);
+      const png = keepPng && /png|gif|webp|svg/.test(file.type);
+      c.toBlob(b => b ? res(b) : rej(new Error('Bild konnte nicht gelesen werden')), png ? 'image/png' : 'image/jpeg', .85);
     };
     img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('Dieses Bild kann der Browser nicht öffnen. Bitte ein JPG oder PNG wählen.')); };
     img.src = u;
@@ -1678,12 +1947,15 @@ async function latestPhoto() {
   try { return { ...rows[0], url: await signedUrl(rows[0].path) }; } catch { return null; }
 }
 async function renderPhotos() {
-  const rows = await q(sb.from('photos').select('*').order('created_at', { ascending: false }).limit(120));
+  const [rows, mem] = await Promise.all([q(sb.from('photos').select('*').order('created_at', { ascending: false }).limit(120)),
+    setting('stories_on') ? q(sb.from('stories').select('*').not('answered_at', 'is', null).order('answered_at', { ascending: false }).limit(40)) : []]);
   const urls = rows.length ? await signedUrls(rows.map(r => r.path)).catch(() => ({})) : {};
+  const murls = await storyMedia(mem);
   const canDel = r => r.created_by === me.id || isAdmin() || isParent();
   app().innerHTML = header('Fotowand', isParent() ? '#/' : isAdmin() ? '#/admin' : '#/') + `<main class="wrap"><div class="stack">
     <div class="row between"><h1>Fotowand</h1><div class="row">${rows.length ? `<a class="btn sec" href="#/diashow">${IC.play} Diashow</a>` : ''}<button class="btn" data-up>${IC.cam} Foto teilen</button></div></div>
-    ${!isParent() ? `<p class="muted">Fotos hier sehen Oma und Opa auf ihrer Startseite und in der Diashow.${setting('points_only_grandkids') ? '' : ''}</p>` : ''}
+    ${!isParent() ? `<p class="muted">Fotos hier sehen Oma und Opa auf ihrer Startseite und in der Diashow.${setting('stories_on') ? ` Unter <a href="#/geschichten">„Oma und Opa fragen“</a> kannst du ihnen Fragen stellen, die Antworten erscheinen hier als Erinnerungen.` : ''}</p>` : ''}
+    ${mem.length ? `<h2>${IC.book} Erinnerungen</h2><div class="memories">${mem.map(st => storyCard(st, murls, isAdmin())).join('')}</div><h2 style="margin-top:10px">Fotos</h2>` : ''}
     <div class="photos">${rows.map(r => `<figure class="ph"><img src="${esc(urls[r.path] || '')}" alt="${esc(r.caption)}" loading="lazy" data-big="${r.id}">
       <figcaption>${r.caption ? esc(r.caption) + '<br>' : ''}<small class="muted">${esc(name(r.created_by))}, ${ago(r.created_at)}</small>${canDel(r) ? `<button class="iconbtn" data-del="${r.id}" aria-label="Foto löschen">${IC.trash}</button>` : ''}</figcaption></figure>`).join('') || `<div class="card empty"><span class="fig">${BUTLER}</span>Noch keine Fotos. ${isParent() ? 'Die Familie kann hier Bilder teilen.' : 'Mach den Anfang!'}</div>`}</div>
   </div></main>` + (isParent() ? '' : tabs(isAdmin() ? 'admin' : 'offen'));
@@ -1692,6 +1964,7 @@ async function renderPhotos() {
     const b = e.target.closest('button, [data-big]'); if (!b) return;
     try {
       if (b.dataset.big) { const i = rows.findIndex(r => r.id === +b.dataset.big); location.hash = '#/diashow/' + i; return; }
+      if (b.dataset.sdel) { if (!(await ask('Erinnerung löschen?', '', 'Löschen', 'Abbrechen', true))) return; await q(sb.from('stories').delete().eq('id', +b.dataset.sdel)); return route(true); }
       if (b.dataset.del) {
         const r = rows.find(x => x.id === +b.dataset.del);
         if (!(await ask('Foto löschen?', '', 'Löschen', 'Abbrechen', true))) return;
@@ -1744,6 +2017,151 @@ async function renderSlideshow() {
   app().onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; i = (i + +b.dataset.s + rows.length) % rows.length; show(); };
   try { await (document.documentElement.requestFullscreen?.() || Promise.resolve()); } catch { }
   try { await navigator.wakeLock?.request('screen'); } catch { }
+}
+
+/* ---------- Danke sagen (Version 5) ---------- */
+async function thanksDialog(r) {
+  if (!r?.assignee) return;
+  const bonus = +setting('thanks_bonus', 5) || 0;
+  let gets = bonus > 0 && !r.thanked_at;
+  if (gets && setting('points_only_grandkids')) {
+    try {
+      const pg = await q(sb.from('profile_groups').select('group_id').eq('profile_id', r.assignee));
+      const kids = (cache.groups || []).find(g => g.name === 'Enkelkinder');
+      gets = !!kids && pg.some(x => x.group_id === kids.id);
+    } catch { gets = false; }
+  }
+  const who = name(r.assignee);
+  const d = dialog(`<form method="dialog"><div class="db center-text thanks">
+    ${avatar(r.assignee, 110)}
+    <h2>${esc(who)} Danke sagen?</h2>
+    <p class="muted">„${esc(r.title)}“ ist erledigt.${gets ? ` ${esc(who)} bekommt dafür ${bonus} Bonuspunkte.` : ''}</p>
+    <label class="f" for="tt" style="text-align:left">Ein paar Worte (freiwillig)</label>
+    <textarea class="in-f" id="tt" maxlength="500" placeholder="z. B. Du bist ein Schatz!"></textarea>
+    ${voiceBox()}</div>
+    <div class="df"><button class="btn ghost" value="0" formnovalidate>Später</button><button class="btn ok big" value="1">${IC.heart} Danke sagen</button></div></form>`);
+  const voice = bindVoice(d, d.querySelector('#tt'));
+  d.querySelector('form').addEventListener('submit', async ev => {
+    if (ev.submitter?.value !== '1') { if (voice?.on) voice.stop(); return; }
+    ev.preventDefault(); ev.submitter.disabled = true;
+    try {
+      if (voice?.on) await voice.stop();
+      const audio = voice?.blob ? await uploadVoice(voice.blob) : null;
+      await rpc('say_thanks', { p_id: r.id, p_text: d.querySelector('#tt').value.trim(), p_audio: audio });
+      d.close(); confetti(); toast(`${who} bekommt Ihr Dankeschön.`); route(true);
+    } catch (err) { fail(err); ev.submitter.disabled = false; }
+  });
+}
+
+/* ---------- Geschichten-Fragen (Version 5) ---------- */
+function storyQuestions() {
+  const off = new Set(setting('story_off', []) || []);
+  const extra = (setting('story_extra', []) || []).filter(x => typeof x === 'string' && x.trim()).map((text, j) => ({ cat: 'Eigene Fragen', text: text.trim(), i: 'x' + j }));
+  return [...STORY_Q.filter(x => !off.has(x.i)), ...extra];
+}
+function storyOfDay() {
+  const L = storyQuestions(); if (!L.length) return null;
+  const n = Math.floor(new Date(todayKey() + 'T12:00').getTime() / 864e5);
+  return L[n % L.length];
+}
+function storyAnswerDialog(st) {
+  if (!st) return;
+  const d = dialog(`<form method="dialog"><div class="db"><small class="muted">${st.daily ? 'Frage des Tages' : esc(name(st.asked_by)) + ' fragt:'}</small><h2>${esc(st.question)}</h2>
+    <p class="muted">Erzählen Sie einfach. Die Antwort erscheint als Erinnerung auf der Fotowand.</p>
+    ${voiceBox()}
+    <label class="f" for="sa">Oder schreiben</label><textarea class="in-f" id="sa" maxlength="5000" rows="4"></textarea>
+    <label class="f" for="sp">Ein Foto dazu (freiwillig)</label><input class="in-f" id="sp" type="file" accept="image/*">
+    <img id="spv" alt="" style="display:none;width:100%;border-radius:14px;margin-top:10px"></div>
+    <div class="df"><button class="btn ghost" value="0" formnovalidate>Später</button><button class="btn" value="1">Antwort schicken</button></div></form>`);
+  const voice = bindVoice(d, d.querySelector('#sa'));
+  let photo = null;
+  d.querySelector('#sp').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    try { photo = await shrinkImage(f); const pv = d.querySelector('#spv'); pv.src = URL.createObjectURL(photo); pv.style.display = ''; } catch (err) { fail(err); }
+  };
+  d.querySelector('form').addEventListener('submit', async ev => {
+    if (ev.submitter?.value !== '1') { if (voice?.on) voice.stop(); return; }
+    ev.preventDefault();
+    if (voice?.on) await voice.stop();
+    const text = d.querySelector('#sa').value.trim();
+    if (!text && !voice?.blob && !photo) return toast('Bitte etwas erzählen, schreiben oder ein Foto wählen.', true);
+    ev.submitter.disabled = true;
+    try {
+      let id = st.id;
+      if (!id) id = (await q(sb.from('stories').insert({ question: st.question, person: me.id }).select().single())).id;
+      const audio = voice?.blob ? await uploadVoice(voice.blob) : null;
+      const pic = photo ? await uploadFile(`story/${me.id}/${rid()}.jpg`, photo, 'image/jpeg') : null;
+      await rpc('answer_story', { p_id: id, p_text: text, p_audio: audio, p_photo: pic });
+      d.close(); confetti(); toast('Danke! Ihre Geschichte ist jetzt auf der Fotowand.'); route(true);
+    } catch (err) { fail(err); ev.submitter.disabled = false; }
+  });
+}
+async function storyMedia(rows) {
+  const paths = rows.flatMap(r => [r.audio_path, r.photo_path]).filter(Boolean);
+  return paths.length ? signedUrls(paths).catch(() => ({})) : {};
+}
+function storyCard(st, urls, del) {
+  return `<div class="card memory"><div class="row between"><small class="muted">${esc(name(st.asked_by))} hat gefragt${st.person !== st.asked_by ? '' : ''}</small>${del ? `<button class="iconbtn" data-sdel="${st.id}" aria-label="Erinnerung löschen">${IC.trash}</button>` : ''}</div>
+    <h3>${esc(st.question)}</h3>
+    ${st.photo_path && urls[st.photo_path] ? `<img src="${esc(urls[st.photo_path])}" alt="" loading="lazy">` : ''}
+    ${st.answer ? `<p style="white-space:pre-wrap">${esc(st.answer)}</p>` : ''}
+    ${st.audio_path && urls[st.audio_path] ? `<audio controls preload="none" src="${esc(urls[st.audio_path])}" style="width:100%"></audio>` : ''}
+    <small class="muted">${esc(name(st.person))} erzählt · ${esc(fmtDate(st.answered_at))}</small></div>`;
+}
+let storyFor = null, storyPick = null;
+async function renderStories() {
+  if (!setting('stories_on') && !isAdmin()) { location.hash = '#/'; return; }
+  const rows = await q(sb.from('stories').select('*').order('created_at', { ascending: false }).limit(200));
+  const back = isParent() ? '#/' : isAdmin() ? '#/admin' : '#/';
+  if (isParent()) {
+    const open = rows.filter(r => !r.answered_at && r.person === me.id);
+    const done = rows.filter(r => r.answered_at).slice(0, 30);
+    const urls = await storyMedia(done);
+    app().innerHTML = header('Geschichten', back) + `<main class="wrap" style="max-width:760px"><div class="stack">
+      <h1>Fragen der Enkel</h1>
+      ${open.length ? open.map(st => `<div class="card storyask"><small class="muted">${esc(name(st.asked_by))} fragt Sie:</small><h3>${esc(st.question)}</h3>
+        <div class="row"><button class="btn" data-story="${st.id}">${IC.mic} Antworten</button></div></div>`).join('') : `<div class="card empty">Im Moment ist keine Frage offen.</div>`}
+      ${done.length ? `<h2 style="margin-top:18px">Schon erzählt</h2>${done.map(st => storyCard(st, urls)).join('')}` : ''}
+    </div></main>`;
+    bindHeader();
+    app().onclick = e => { const b = e.target.closest('[data-story]'); if (b) storyAnswerDialog(open.find(x => x.id === +b.dataset.story)); };
+    return;
+  }
+  const ps = parentsList();
+  if (!ps.some(p => p.id === storyFor)) storyFor = ps[0]?.id || null;
+  const L = storyQuestions();
+  if (!storyPick || !L.some(x => x.i === storyPick.i)) storyPick = L[Math.floor(Math.random() * L.length)] || null;
+  const mine = rows.filter(r => r.asked_by === me.id).slice(0, 30);
+  const cats = [...new Set(L.map(x => x.cat))];
+  app().innerHTML = header('Oma und Opa fragen', back) + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Oma und Opa fragen</h1>
+    ${!setting('stories_on') ? `<div class="card forbox">Geschichten-Fragen sind ausgeschaltet. Einschalten unter Verwalten → Weitere Funktionen.</div>` : ''}
+    <p class="muted">Stell eine Frage. Oma oder Opa antworten mit Sprachnachricht, Text oder Foto. Die Antwort landet als Erinnerung auf der Fotowand.</p>
+    ${ps.length > 1 ? `<div class="chips">${ps.map(p => `<button class="chip" data-for="${p.id}" aria-pressed="${p.id === storyFor}">An ${esc(p.display_name)}</button>`).join('')}</div>` : ''}
+    ${storyPick ? `<div class="card storyask"><small class="muted">Vorschlag · ${esc(storyPick.cat)}</small><h3>${esc(storyPick.text)}</h3>
+      <div class="row"><button class="btn" data-ask="${esc(storyPick.i)}">Diese Frage stellen</button><button class="btn ghost" data-shuffle>${IC.repeat} Andere Frage</button></div></div>` : ''}
+    <form class="card row" id="sf"><input class="in-f grow" id="sq2" maxlength="300" placeholder="Eigene Frage, z. B. Wie war dein erstes Auto?" aria-label="Eigene Frage"><button class="btn">Fragen</button></form>
+    <details class="card"><summary><b>Alle Fragen (${L.length})</b></summary>
+      ${cats.map(c => `<h3 style="margin-top:14px">${esc(c)}</h3><div class="qlist">${L.filter(x => x.cat === c).map(x => `<button class="qbtn" data-ask="${esc(x.i)}">${esc(x.text)}</button>`).join('')}</div>`).join('')}</details>
+    ${mine.length ? `<h2 style="margin-top:10px">Deine Fragen</h2><div class="list">${mine.map(st => `<div class="card contact"><div class="grow"><b>${esc(st.question)}</b><br><small class="muted">an ${esc(name(st.person))} · ${st.answered_at ? 'beantwortet ' + esc(fmtDate(st.answered_at)) : 'wartet auf Antwort'}</small></div>
+      ${st.answered_at ? `<a class="btn sec small" href="#/fotos">Ansehen</a>` : `<button class="btn ghost small" data-sdel="${st.id}">Zurücknehmen</button>`}</div>`).join('')}</div>` : ''}
+  </div></main>` + tabs(isAdmin() ? 'admin' : 'offen');
+  bindHeader();
+  const send = async text => {
+    if (!storyFor) return toast('Es gibt noch keine Oma oder keinen Opa in der App.', true);
+    await q(sb.from('stories').insert({ question: text, person: storyFor }));
+    confetti(); toast(`Gefragt! ${name(storyFor)} bekommt Bescheid.`); storyPick = null; route(true);
+  };
+  $('#sf').onsubmit = async e => { e.preventDefault(); const v = $('#sq2').value.trim(); if (v.length < 3) return; try { await send(v); } catch (err) { fail(err); } };
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.for) { storyFor = b.dataset.for; return route(true); }
+      if ('shuffle' in b.dataset) { const o = L.filter(x => x.i !== storyPick?.i); storyPick = o[Math.floor(Math.random() * o.length)] || storyPick; return route(true); }
+      if (b.dataset.ask) { const x = L.find(y => String(y.i) === b.dataset.ask); if (x) await send(x.text); return; }
+      if (b.dataset.sdel) { if (!(await ask('Frage zurücknehmen?', '', 'Zurücknehmen', 'Abbrechen'))) return; await q(sb.from('stories').delete().eq('id', +b.dataset.sdel)); return route(true); }
+    } catch (err) { fail(err); }
+  };
 }
 
 /* ---------- Belohnungen (Oma/Opa und Admin) ---------- */
@@ -2126,9 +2544,104 @@ async function adminHA() {
   };
 }
 
+/* ---------- Admin: Bilder austauschen (Version 5) ---------- */
+async function adminImages() {
+  cache.settings = null; cache.tiles = null; cache.people = null;
+  await Promise.all([settings(), tiles(), people()]); applyButlerImg();
+  const custom = typeof cache.settings.butler_img === 'string';
+  const up = (attr, label = 'Neues Bild') => `<label class="btn sec small filebtn">${IC.cam} ${label}<input type="file" accept="image/*" ${attr} hidden></label>`;
+  const ppl = Object.values(cache.people).filter(p => p.active).sort((a, b) => a.display_name.localeCompare(b.display_name, 'de'));
+  app().innerHTML = header('Bilder', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Bilder austauschen</h1>
+    <p class="muted">Am besten quadratische Bilder. Sie werden automatisch verkleinert. PNG mit durchsichtigem Hintergrund bleibt durchsichtig.</p>
+    <div class="card stack"><h2>Der Butler</h2><p class="muted">Erscheint auf dem Startbildschirm, oben links und auf den Startseiten.</p>
+      <div class="row"><span class="fig" style="width:96px;height:96px;display:block">${BUTLER}</span><span class="grow"></span>${up('data-butler')}${custom ? `<button class="btn ghost small" data-butler-reset>Original</button>` : ''}</div></div>
+    <div class="card stack"><h2>Kacheln</h2><p class="muted">Statt des Symbols ein eigenes Bild, z. B. ein Foto vom Hausarzt oder vom Auto.</p>
+      ${cache.tiles.map(t => `<div class="row imgrow"><span class="tileic">${tileImg(t) || IC[t.icon] || IC.sonst}</span><b class="grow">${esc(t.title)}</b>${up(`data-tile="${esc(t.key)}"`)}${tileImg(t) ? `<button class="btn ghost small" data-tile-reset="${esc(t.key)}">Symbol</button>` : ''}</div>`).join('')}</div>
+    <div class="card stack"><h2>Personen</h2><p class="muted">Das Foto erscheint z. B. beim Danke sagen. Jeder kann sein Foto auch selbst unter „Ich“ ändern.</p>
+      ${ppl.map(p => `<div class="row imgrow">${avatar(p.id, 44)}<b class="grow">${esc(p.display_name)}</b>${up(`data-person="${p.id}"`, 'Foto')}${p.avatar ? `<button class="btn ghost small" data-person-reset="${p.id}">Entfernen</button>` : ''}</div>`).join('')}</div>
+    <a class="btn sec" href="#/admin/produkte">${IC.einkauf} Produktfotos ändern</a>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onchange = async e => {
+    const inp = e.target.closest('input[type=file]'); const f = inp?.files[0]; if (!f) return;
+    try {
+      if ('butler' in inp.dataset) {
+        const url = await blobToDataURL(await shrinkImage(f, 360, true));
+        await q(sb.from('settings').upsert({ key: 'butler_img', value: url }));
+      } else if (inp.dataset.tile) {
+        const t = cache.tiles.find(x => x.key === inp.dataset.tile);
+        const url = await blobToDataURL(await shrinkImage(f, 200, true));
+        await q(sb.from('tiles').update({ fields: { ...(t.fields || {}), img: url } }).eq('key', t.key));
+      } else if (inp.dataset.person) {
+        const url = await blobToDataURL(await shrinkImage(f, 240));
+        await q(sb.from('profiles').update({ avatar: url }).eq('id', inp.dataset.person));
+      }
+      toast('Bild gespeichert.'); route(true);
+    } catch (err) { fail(err); }
+  };
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if ('butlerReset' in b.dataset) await q(sb.from('settings').delete().eq('key', 'butler_img'));
+      else if (b.dataset.tileReset) { const t = cache.tiles.find(x => x.key === b.dataset.tileReset); const { img, ...rest } = t.fields || {}; await q(sb.from('tiles').update({ fields: rest }).eq('key', t.key)); }
+      else if (b.dataset.personReset) await q(sb.from('profiles').update({ avatar: null }).eq('id', b.dataset.personReset));
+      else return;
+      toast('Zurückgesetzt.'); route(true);
+    } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Admin: Weitere Funktionen (Version 5) ---------- */
+async function adminFeatures() {
+  cache.settings = null; await settings();
+  const sw = (k, l, sub) => `<label class="check"><input type="checkbox" data-set="${k}" ${setting(k) ? 'checked' : ''}> <span>${l}${sub ? `<br><small class="muted">${sub}</small>` : ''}</span></label>`;
+  const off = new Set(setting('story_off', []) || []);
+  const extra = (setting('story_extra', []) || []).join('\n');
+  app().innerHTML = header('Weitere Funktionen', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Weitere Funktionen</h1>
+    <div class="card stack">
+      ${sw('call_buttons', 'Anrufknöpfe an jeder Anfrage', 'Helfer können Oma und Opa direkt anrufen, Oma und Opa ihren Helfer (wenn eine Nummer hinterlegt ist).')}
+      <label class="f" for="tb">Bonuspunkte fürs Danke sagen</label>
+      <div class="row"><input class="in-f" id="tb" type="number" min="0" max="100" step="1" value="${+setting('thanks_bonus', 5) || 0}" style="width:110px"><button class="btn sec small" data-bonus>Speichern</button></div>
+      <small class="muted">Einmal pro Aufgabe. 0 schaltet den Bonus aus. Es gilt die Enkelkinder-Regel unter „Punkte und Belohnungen“.</small>
+    </div>
+    <div class="card stack">
+      ${sw('stories_on', 'Geschichten-Fragen', 'Enkel stellen Oma und Opa Fragen. Die Antworten erscheinen als Erinnerungen auf der Fotowand. Oma und Opa sehen außerdem eine „Frage des Tages“.')}
+      <a class="btn ghost small" href="#/geschichten" style="align-self:flex-start">${IC.chat} Ansehen</a>
+      <h3 style="margin-top:8px">Fragenkatalog (${STORY_Q.length - off.size} von ${STORY_Q.length} eingeschaltet)</h3>
+      ${STORY_CATS.map(([c]) => { const qs = STORY_Q.filter(x => x.cat === c); return `<details><summary><b>${esc(c)}</b> <small class="muted">${qs.filter(x => !off.has(x.i)).length} von ${qs.length}</small></summary>
+        ${qs.map(x => `<label class="check"><input type="checkbox" data-q="${x.i}" ${off.has(x.i) ? '' : 'checked'}> <span>${esc(x.text)}</span></label>`).join('')}</details>`; }).join('')}
+      <label class="f" for="sx">Eigene Fragen (eine pro Zeile)</label>
+      <textarea class="in-f" id="sx" rows="4" placeholder="z. B. Wie war das mit dem Hund Bello?">${esc(extra)}</textarea>
+      <button class="btn sec" data-extra style="align-self:flex-start">Eigene Fragen speichern</button>
+    </div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  const save = async (key, value) => { await q(sb.from('settings').upsert({ key, value })); cache.settings = null; await settings(); };
+  app().onchange = async e => {
+    const c = e.target.closest('[data-set]'), qq = e.target.closest('[data-q]');
+    try {
+      if (c) { await save(c.dataset.set, c.checked); toast('Gespeichert.'); }
+      if (qq) {
+        const now = [...app().querySelectorAll('[data-q]')].filter(x => !x.checked).map(x => +x.dataset.q);
+        await save('story_off', now); toast('Gespeichert.');
+      }
+    } catch (err) { fail(err); }
+  };
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if ('bonus' in b.dataset) { await save('thanks_bonus', Math.max(0, Math.min(100, Math.round(+$('#tb').value || 0)))); toast('Gespeichert.'); }
+      if ('extra' in b.dataset) { await save('story_extra', $('#sx').value.split('\n').map(x => x.trim()).filter(x => x.length >= 3).slice(0, 200)); toast('Gespeichert.'); }
+    } catch (err) { fail(err); }
+  };
+}
+
 /* ---------- Start ---------- */
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('Service Worker:', e));
   navigator.serviceWorker.addEventListener('message', e => { if (e.data?.url) location.hash = e.data.url.replace(/^\.\//, '').replace(/^#?/, '#').replace(/^##/, '#'); });
 }
+splash();
 route();

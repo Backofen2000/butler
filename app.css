@@ -295,3 +295,83 @@ table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--
 table.t th{font-size:13px;color:var(--muted)}
 a.chip{text-decoration:none;color:var(--ink);display:inline-flex;align-items:center}
 a.chip[aria-pressed=true]{color:var(--onb)}
+
+/* ---------- Version 5 ---------- */
+/* Kein Hineinzoomen durch versehentliches Doppeltippen (Zwei-Finger-Zoom geht weiter) */
+html{touch-action:manipulation}
+/* Schriftgröße pro Gerät */
+body.fs1 #app,body.fs1 dialog{zoom:1.15}
+body.fs2 #app,body.fs2 dialog{zoom:1.3}
+/* Glocke und Neu-Hinweise */
+.bellbtn{position:relative}
+.bellbtn .dot,.newdot{position:absolute;top:-5px;right:-5px;min-width:22px;height:22px;padding:0 6px;border-radius:999px;background:#E5322D;color:#fff;font:700 13px/22px Inter,Arial,sans-serif;text-align:center;box-shadow:0 0 0 2px var(--card)}
+.bellbtn.has{background:#FDE3E1;color:#B3261E}
+.req{position:relative}
+.req .newdot{top:8px;left:44px;right:auto}
+.req.hasnew{border-color:#E5322D;box-shadow:0 0 0 1px #E5322D,var(--shadow)}
+.pill.newpill{background:#FDE3E1;color:#B3261E}
+dialog .req .newdot{position:static;flex:none}
+.newbar{display:flex;align-items:center;gap:10px;max-width:1180px;margin:0 auto;padding:10px max(16px,env(safe-area-inset-left));background:#FDE3E1;color:#8C1D18;font-weight:600;text-decoration:none}
+.ndot{width:12px;height:12px;border-radius:50%;background:#E5322D;flex:none}
+.cm.fresh{box-shadow:inset 4px 0 0 #E5322D}
+.stampline{color:var(--muted);font-size:.78em;margin-top:6px;line-height:1.35}
+/* Personenbild */
+.ava{display:inline-grid;place-items:center;border-radius:50%;background:var(--tint);color:var(--brand);font-weight:700;overflow:hidden;flex:none;font-family:"Space Grotesk",sans-serif}
+.ava img{width:100%;height:100%;object-fit:cover}
+.thanks .ava{margin:0 auto 10px;box-shadow:0 0 0 4px var(--gold)}
+.btn.big{min-height:60px;font-size:1.1em;padding:14px 22px}
+/* Eigene Bilder */
+.bimg{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+.tile .ic .timg,.tileic .timg{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.tile .ic:has(.timg){overflow:hidden;background:none}
+.tileic{width:44px;height:44px;border-radius:12px;background:var(--tint);color:var(--brand);display:grid;place-items:center;overflow:hidden;flex:none}
+.tileic svg{width:26px;height:26px}
+.imgrow{padding:6px 0;border-top:1px solid var(--line)}
+.imgrow:first-of-type{border-top:0}
+.filebtn{cursor:pointer}
+/* Hinweis Startbildschirm */
+.hint{display:flex;gap:12px;align-items:center;margin:-6px 0 18px;background:var(--alt)}
+.hint .ic{width:40px;height:40px;border-radius:12px;background:var(--tint);color:var(--brand);display:grid;place-items:center;flex:none}
+.hint .ic svg{width:22px;height:22px}
+.istep{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.inum{width:30px;height:30px;border-radius:50%;background:var(--brand);color:var(--onb);display:grid;place-items:center;font-weight:700;flex:none}
+.ipic{width:52px;height:52px;border-radius:12px;background:#f2f2f7;display:grid;place-items:center;flex:none;color:#333}
+/* Startbildschirm */
+.splash{position:fixed;inset:0;z-index:100;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;transition:opacity .4s}
+.splash .fig{width:150px;height:150px;display:block;animation:pop .6s ease-out}
+.splash b{font-family:"Space Grotesk",sans-serif;font-size:34px;color:var(--brand)}
+.splash small{color:var(--muted);position:absolute;bottom:calc(28px + env(safe-area-inset-bottom))}
+.splash.out{opacity:0}
+@keyframes pop{from{transform:scale(.7);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.splash .fig{animation:none}}
+/* Geschichten */
+.storyask{background:linear-gradient(135deg,var(--warnbg),var(--card));margin-bottom:14px}
+.storyask .ic{width:48px;height:48px;border-radius:14px;background:var(--card);color:var(--warn);display:grid;place-items:center;flex:none}
+.storyask .ic svg{width:26px;height:26px}
+.storyask.daily{margin-top:18px}
+.qlist{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.qbtn{text-align:left;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 12px}
+.qbtn:hover{border-color:var(--brand)}
+details summary{cursor:pointer;padding:4px 0}
+.memories{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
+.memory{background:linear-gradient(160deg,#FFF6E0,var(--card));display:flex;flex-direction:column;gap:8px}
+.memory h3{font-style:italic}
+.memory img{width:100%;border-radius:12px;max-height:320px;object-fit:cover}
+h2 svg{display:inline-block;width:24px;height:24px;vertical-align:-4px}
+/* Kassenbon */
+.receipt{margin-top:14px}
+.receipt h3 svg{display:inline-block;width:20px;height:20px;vertical-align:-3px}
+.receipt img{max-width:260px;width:100%;border-radius:10px;border:1px solid var(--line);margin-top:8px}
+/* Drucken */
+#printarea{display:none}
+@media print{
+  body.printing>*:not(#printarea){display:none!important}
+  body.printing #printarea{display:block;color:#000;font:14pt/1.4 Arial,sans-serif}
+  #printarea h1{font-size:22pt;margin-bottom:4pt}
+  #printarea h2{font-size:15pt;margin:14pt 0 6pt}
+  #printarea .pmeta{color:#555;font-size:10pt}
+  .ptable{width:100%;border-collapse:collapse}
+  .ptable td{border-bottom:1px solid #bbb;padding:8pt 6pt;vertical-align:top}
+  .pbox{width:24pt;font-size:16pt}
+  body:not(.printing) .tabs,body:not(.printing) .top,body:not(.printing) .bar,body:not(.printing) .btn{display:none!important}
+}

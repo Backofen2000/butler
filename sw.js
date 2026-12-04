@@ -1,6 +1,6 @@
 /* Butler – Service Worker: Benachrichtigungen und schneller Start */
-const CACHE = 'butler-v4';
-const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'art.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'butler-v5';
+const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'art.js', 'fragen.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

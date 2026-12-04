@@ -58,12 +58,13 @@ const IC={
 };
 const sz=(svg,n)=>svg.replace('<svg',`<svg width="${n}" height="${n}"`);
 
-const BUTLER=`<svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="58" fill="var(--tint)"/><path d="M18 112c4-24 20-34 42-34s38 10 42 34z" fill="var(--brand)"/><path d="M48 80l12 26 12-26z" fill="#fff"/><path d="M52 84l8 5-8 5zM68 84l-8 5 8 5z" fill="var(--sig)"/><circle cx="60" cy="88.5" r="2.4" fill="#007e98"/><rect x="52" y="64" width="16" height="16" rx="4" fill="#e8b996"/><ellipse cx="60" cy="48" rx="21" ry="23" fill="#f1c6a3"/><path d="M38 46c0-16 10-24 22-24s22 8 22 22c-6-8-14-10-26-10-8 0-14 4-18 12z" fill="#3b3f4a"/><circle cx="52" cy="50" r="2.4" fill="#1d2430"/><circle cx="68" cy="50" r="2.4" fill="#1d2430"/><path d="M52 60q8 6 16 0" stroke="#7a4a35" stroke-width="2.4" fill="none" stroke-linecap="round"/><circle cx="46" cy="58" r="3.5" fill="#e88f7a" opacity=".35"/><circle cx="74" cy="58" r="3.5" fill="#e88f7a" opacity=".35"/></svg>`;
+let BUTLER=`<svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="58" fill="var(--tint)"/><path d="M18 112c4-24 20-34 42-34s38 10 42 34z" fill="var(--brand)"/><path d="M48 80l12 26 12-26z" fill="#fff"/><path d="M52 84l8 5-8 5zM68 84l-8 5 8 5z" fill="var(--sig)"/><circle cx="60" cy="88.5" r="2.4" fill="#007e98"/><rect x="52" y="64" width="16" height="16" rx="4" fill="#e8b996"/><ellipse cx="60" cy="48" rx="21" ry="23" fill="#f1c6a3"/><path d="M38 46c0-16 10-24 22-24s22 8 22 22c-6-8-14-10-26-10-8 0-14 4-18 12z" fill="#3b3f4a"/><circle cx="52" cy="50" r="2.4" fill="#1d2430"/><circle cx="68" cy="50" r="2.4" fill="#1d2430"/><path d="M52 60q8 6 16 0" stroke="#7a4a35" stroke-width="2.4" fill="none" stroke-linecap="round"/><circle cx="46" cy="58" r="3.5" fill="#e88f7a" opacity=".35"/><circle cx="74" cy="58" r="3.5" fill="#e88f7a" opacity=".35"/></svg>`;
+const BUTLER_SVG=BUTLER;
 
 /* Sammelkarten (Version 4) */
 const CARDS=[['dackel','Dackel Dieter','#c27a3e','long'],['katze','Katze Klara','#f2a541','point'],['igel','Igel Ingo','#a7835f','spike'],['eule','Eule Erna','#9a7bd1','tuft'],['fuchs','Fuchs Fritz','#ee7a1f','point'],['schild','Schildkröte Schorsch','#7cc35a','none'],['pingu','Pinguin Paula','#2b3340','none'],['hoernchen','Hörnchen Hanni','#c8582a','round'],['kuh','Kuh Liesel','#f4f4f4','horn'],['huhn','Huhn Hilde','#f4ead6','comb'],['frosch','Frosch Franz','#5aa63e','eyes'],['gold','Goldener Butler','#FFB400','gold']];
 function cardArt(c){const[id,n,col,t]=c;
- if(t=='gold')return `<svg viewBox="0 0 100 120" aria-hidden="true"><rect width="100" height="120" rx="10" fill="#FFB400"/><rect x="5" y="5" width="90" height="110" rx="7" fill="#fff4cc"/><svg x="14" y="10" width="72" height="72" viewBox="0 0 120 120">${BUTLER.replace(/^<svg[^>]*>/,'').replace(/<\/svg>$/,'')}</svg><text x="50" y="96" text-anchor="middle" font-size="10" font-weight="700" fill="#7a5200">${n}</text><text x="50" y="110" text-anchor="middle" font-size="10" fill="#b37a00">★★★</text></svg>`;
+ if(t=='gold')return `<svg viewBox="0 0 100 120" aria-hidden="true"><rect width="100" height="120" rx="10" fill="#FFB400"/><rect x="5" y="5" width="90" height="110" rx="7" fill="#fff4cc"/><svg x="14" y="10" width="72" height="72" viewBox="0 0 120 120">${BUTLER_SVG.replace(/^<svg[^>]*>/,'').replace(/<\/svg>$/,'')}</svg><text x="50" y="96" text-anchor="middle" font-size="10" font-weight="700" fill="#7a5200">${n}</text><text x="50" y="110" text-anchor="middle" font-size="10" fill="#b37a00">★★★</text></svg>`;
  let ears='';switch(t){case'point':ears=`<path d="M27 44l3-24 16 14zM73 44l-3-24-16 14z" fill="${col}"/>`;break;case'round':ears=`<circle cx="30" cy="34" r="10" fill="${col}"/><circle cx="70" cy="34" r="10" fill="${col}"/>`;break;case'long':ears=`<ellipse cx="24" cy="62" rx="9" ry="19" fill="#7a4520"/><ellipse cx="76" cy="62" rx="9" ry="19" fill="#7a4520"/>`;break;case'spike':ears=Array.from({length:11},(_,i)=>{const a=Math.PI*(.95+i*.11);return `<path d="M${(50+28*Math.cos(a)).toFixed(1)} ${(56+28*Math.sin(a)).toFixed(1)}l${(11*Math.cos(a)).toFixed(1)} ${(11*Math.sin(a)).toFixed(1)}" stroke="#5a4030" stroke-width="7" stroke-linecap="round"/>`}).join('');break;case'tuft':ears=`<path d="M30 38l-5-16 13 9zM70 38l5-16-13 9z" fill="${col}"/>`;break;case'horn':ears=`<path d="M31 38q-12-8-8-20q5 9 13 13zM69 38q12-8 8-20q-5 9-13 13z" fill="#e8d9b0"/>`;break;case'comb':ears=`<path d="M40 33q2-13 8-5q4-11 8 0q6-8 6 6z" fill="#d23a2e"/>`;break;case'eyes':ears=`<circle cx="36" cy="36" r="11" fill="${col}"/><circle cx="64" cy="36" r="11" fill="${col}"/>`;break}
  const shell=id=='schild'?`<ellipse cx="50" cy="98" rx="36" ry="13" fill="#2f7a3a"/><path d="M26 98h48M38 88v20M62 88v20" stroke="#1d5a2a" stroke-width="2"/>`:'';
  const patch=id=='pingu'?`<ellipse cx="50" cy="62" rx="17" ry="18" fill="#fff"/>`:id=='kuh'?`<circle cx="37" cy="44" r="6" fill="#333"/><circle cx="66" cy="68" r="5" fill="#333"/><ellipse cx="50" cy="68" rx="12" ry="8" fill="#f2b8b0"/>`:id=='fuchs'?`<path d="M32 62q18 22 36 0q-18 10-36 0z" fill="#fff"/>`:'';
@@ -87,4 +88,13 @@ Object.assign(IC, {
   plant: I('<path d="M12 21v-9M12 12c0-4-3-7-8-7 0 5 3 7 8 7zM12 14c0-4 3-7 8-7 0 5-3 7-8 7z"/>'),
   dog: I('<path d="M8 4l-4 3v4l3 1v7h3v-4h4v4h3v-7l3-1V7l-4-3H8z"/>'),
   key: I('<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>')
+});
+/* Version 5 */
+Object.assign(IC, {
+  chat: I('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>'),
+  image: I('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'),
+  book: I('<path d="M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4zM20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z"/>'),
+  receipt: I('<path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21z"/><path d="M9 8h6M9 12h6M9 16h3"/>'),
+  toggle: I('<rect x="2" y="7" width="20" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>'),
+  text: I('<path d="M5 6V4h14v2M12 4v16M9 20h6"/>')
 });
