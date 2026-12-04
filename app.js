@@ -142,8 +142,10 @@ async function tiles() {
   if (!cache.tiles) cache.tiles = await q(sb.from('tiles').select('*').order('sort').order('key'));
   return cache.tiles;
 }
+let settingsAt = 0;
 async function settings() {
-  if (!cache.settings) cache.settings = Object.fromEntries((await q(sb.from('settings').select('*'))).map(r => [r.key, r.value]));
+  // höchstens 1 Minute alt, damit Schalter des Admins überall bald wirken
+  if (!cache.settings || Date.now() - settingsAt > 60000) settingsAt = Date.now(), cache.settings = Object.fromEntries((await q(sb.from('settings').select('*'))).map(r => [r.key, r.value]));
   return cache.settings;
 }
 const setting = (k, d = true) => cache.settings?.[k] ?? d;
@@ -609,7 +611,6 @@ async function renderParentHome(all) {
     has('checkin') ? q(sb.from('checkins').select('day').eq('profile_id', me.id).eq('day', todayKey())) : [],
     has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null,
     storiesOn ? q(sb.from('stories').select('*').eq('person', me.id).is('answered_at', null).order('created_at')) : []]);
-  const daily = storiesOn && !asks.length ? storyOfDay() : null;
   const sos = reqs.find(r => r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status));
   const toConfirm = reqs.filter(r => r.status === 'gemeldet');
   const rest = reqs.filter(r => r.status !== 'gemeldet');
@@ -633,8 +634,6 @@ async function renderParentHome(all) {
       ${waste.length ? `<a class="card wastecard" href="#/abfall">${IC.trash}<div><b>${esc(fmtDay(waste[0].day + 'T12:00'))}</b><div class="bins">${waste[0].bins.map(b => `<span class="bin" style="--c:${esc(b.color)}">${esc(b.name)}</span>`).join('')}</div></div></a>` : ''}</div>` : ''}
     ${has('medikamente') ? medCard(meds) : ''}
     <div class="tiles">${grid.map(t => tileLink(t)).join('')}</div>
-    ${daily ? `<div class="card storyask daily"><div class="row"><span class="ic">${IC.chat}</span><div class="grow"><small class="muted">Frage des Tages für die Enkel</small><h3>${esc(daily.text)}</h3></div>
-      <button class="btn sec small" data-daily="${daily.i}">Erzählen</button></div></div>` : ''}
     ${photo ? `<div class="row between" style="margin:28px 0 12px"><h2>Neu auf der Fotowand</h2><a class="btn ghost small" href="#/fotos">Alle Fotos</a></div>
       <a class="card photocard" href="#/fotos"><img src="${esc(photo.url)}" alt=""><span>${esc(photo.caption || '')}<small class="muted"> · ${esc(name(photo.created_by))}, ${ago(photo.created_at)}</small></span></a>` : ''}
     ${appts.length ? `<div class="row between" style="margin:28px 0 12px"><h2>Nächste Termine</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
@@ -656,7 +655,6 @@ async function renderParentHome(all) {
         return r?.assignee ? thanksDialog(r) : toast('Abgehakt. Danke!');
       }
       if (b.dataset.story) return storyAnswerDialog(asks.find(x => x.id === +b.dataset.story));
-      if (b.dataset.daily) return storyAnswerDialog({ question: STORY_Q[+b.dataset.daily].text, daily: true });
       if (b.dataset.claim) { await rpc('settle_claim', { p_id: +b.dataset.claim, p_ok: b.dataset.ok === '1' }); if (b.dataset.ok === '1') confetti(); return route(true); }
     } catch (err) { fail(err); }
   };
@@ -1151,7 +1149,7 @@ async function renderProfile() {
       <p class="muted">Angemeldet: ${accounts().map(a => esc(a.username)).join(', ')}</p>
       <div class="row"><a class="btn sec" href="#/login/weitere">Weitere Person anmelden</a>${accounts().length > 1 ? `<a class="btn sec" href="#/wer">Person wechseln</a>` : ''}
       <button class="btn ghost" data-act="logout">${esc(me.display_name)} abmelden</button></div></div>
-    <p class="muted" style="text-align:center">Butler · Version 5<br><small>©2027 Thomas Schröder</small></p>
+    <p class="muted" style="text-align:center">Butler · Version 5.1<br><small>©2027 Thomas Schröder</small></p>
   </div></main>` + (isParent() ? '' : tabs('profil'));
   bindHeader();
   const av = $('[data-avatar]');
@@ -2059,14 +2057,9 @@ function storyQuestions() {
   const extra = (setting('story_extra', []) || []).filter(x => typeof x === 'string' && x.trim()).map((text, j) => ({ cat: 'Eigene Fragen', text: text.trim(), i: 'x' + j }));
   return [...STORY_Q.filter(x => !off.has(x.i)), ...extra];
 }
-function storyOfDay() {
-  const L = storyQuestions(); if (!L.length) return null;
-  const n = Math.floor(new Date(todayKey() + 'T12:00').getTime() / 864e5);
-  return L[n % L.length];
-}
 function storyAnswerDialog(st) {
   if (!st) return;
-  const d = dialog(`<form method="dialog"><div class="db"><small class="muted">${st.daily ? 'Frage des Tages' : esc(name(st.asked_by)) + ' fragt:'}</small><h2>${esc(st.question)}</h2>
+  const d = dialog(`<form method="dialog"><div class="db"><small class="muted">${esc(name(st.asked_by))} fragt:</small><h2>${esc(st.question)}</h2>
     <p class="muted">Erzählen Sie einfach. Die Antwort erscheint als Erinnerung auf der Fotowand.</p>
     ${voiceBox()}
     <label class="f" for="sa">Oder schreiben</label><textarea class="in-f" id="sa" maxlength="5000" rows="4"></textarea>
@@ -2607,7 +2600,7 @@ async function adminFeatures() {
       <small class="muted">Einmal pro Aufgabe. 0 schaltet den Bonus aus. Es gilt die Enkelkinder-Regel unter „Punkte und Belohnungen“.</small>
     </div>
     <div class="card stack">
-      ${sw('stories_on', 'Geschichten-Fragen', 'Enkel stellen Oma und Opa Fragen. Die Antworten erscheinen als Erinnerungen auf der Fotowand. Oma und Opa sehen außerdem eine „Frage des Tages“.')}
+      ${sw('stories_on', 'Geschichten-Fragen', 'Enkel stellen Oma und Opa Fragen. Oma und Opa sehen nur die Fragen, die ihnen jemand gestellt hat. Die Antworten erscheinen als Erinnerungen auf der Fotowand. Ausgeschaltet verschwinden alle offenen Fragen bei Oma und Opa.')}
       <a class="btn ghost small" href="#/geschichten" style="align-self:flex-start">${IC.chat} Ansehen</a>
       <h3 style="margin-top:8px">Fragenkatalog (${STORY_Q.length - off.size} von ${STORY_Q.length} eingeschaltet)</h3>
       ${STORY_CATS.map(([c]) => { const qs = STORY_Q.filter(x => x.cat === c); return `<details><summary><b>${esc(c)}</b> <small class="muted">${qs.filter(x => !off.has(x.i)).length} von ${qs.length}</small></summary>
