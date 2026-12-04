@@ -35,7 +35,7 @@ const SUB = {
 };
 const CATS = [['obst', 'Obst und Gemüse'], ['kuehl', 'Kühlregal'], ['fleisch', 'Fleisch und Wurst'], ['brot', 'Brot und Frühstück'], ['vorrat', 'Nudeln und Konserven'], ['tk', 'Tiefkühl'], ['suess', 'Süßes und Knabbern'], ['getr', 'Getränke und Kaffee'], ['alk', 'Wein, Bier und Sekt'], ['dro', 'Drogerie']];
 const DUE = { heute: 'Heute', woche: 'Diese Woche', irgendwann: 'Irgendwann', datum: 'Bis zum …' };
-const STATUS = { entwurf: ['Entwurf', ''], offen: ['Wartet auf Helfer', 'warn'], uebernommen: ['In Arbeit', ''], gemeldet: ['Fertig – wartet auf Haken', 'ok'], erledigt: ['Erledigt', 'ok'], storniert: ['Zurückgezogen', 'red'] };
+const STATUS = { entwurf: ['Entwurf', ''], offen: ['Wartet auf Helfer', 'warn'], uebernommen: ['In Arbeit', ''], gemeldet: ['Fertig – wartet auf Haken', 'ok'], erledigt: ['Erledigt', 'ok'], storniert: ['Zurückgezogen', 'red'], abgelaufen: ['Abgelaufen', ''] };
 const STORES = { aldi: 'Aldi', ecenter: 'E-Center', egal: 'Egal' };
 
 /* ---------- Konten auf diesem Gerät ----------
@@ -174,6 +174,7 @@ const unreadTotal = () => unread.list.reduce((s, r) => s + r.n, 0);
 const stamp = d => d ? `${fmtDate(d)}, ${fmtTime(d)}` : '';
 // Kleine graue Zeile: eingestellt von wem und wann, übernommen von wem und wann
 function stampLine(r) {
+  if (!setting(isParent() ? 'stamp_parents' : 'stamp_helpers')) return '';
   const by = r.entered_by || r.created_by;
   const parts = [`Eingestellt ${stamp(r.sent_at || r.created_at)} von ${esc(name(by))}`];
   if (r.assignee && r.taken_at) parts.push(`übernommen ${stamp(r.taken_at)} von ${esc(name(r.assignee))}`);
@@ -215,9 +216,22 @@ function icsFor(title, start, opts = {}) {
     ...(opts.url ? [`URL:${opts.url}`] : []), ...when, 'END:VEVENT'];
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Butler//DE', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n');
 }
-function downloadIcs(ics, file = 'butler-termin.ics') {
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (ios) { location.href = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics); return; }
+async function downloadIcs(ics, file = 'butler-termin.ics') {
+  if (isIOS()) {
+    // iPhone/iPad: Datei kurz hochladen und als Link öffnen – dann bietet das iPhone „Zum Kalender hinzufügen“ an
+    const wait = dialog(`<div class="db center-text"><h2>${IC.cal} Einen Moment …</h2><p class="muted">Der Kalender-Eintrag wird vorbereitet.</p></div>`);
+    try {
+      const path = await uploadFile(`ics/${me.id}/${rid()}.ics`, new Blob([ics], { type: 'text/calendar' }), 'text/calendar');
+      const url = await signedUrl(path);
+      wait.close();
+      const d = dialog(`<form method="dialog"><div class="db center-text"><h2>${IC.cal} In den Kalender</h2>
+        <p class="muted">Auf den Knopf tippen, dann „Hinzufügen“ wählen.</p>
+        <a class="btn wide" href="${esc(url)}" target="_blank" rel="noopener" data-go>${IC.cal} Kalender-Eintrag öffnen</a></div>
+        <div class="df"><button class="btn ghost" value="0">Schließen</button></div></form>`);
+      d.querySelector('[data-go]').addEventListener('click', () => setTimeout(() => d.close(), 300));
+    } catch (err) { wait.close(); fail(err); }
+    return;
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' })); a.download = file;
   document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
@@ -238,6 +252,7 @@ function printDoc(title, html) {
   document.querySelectorAll('#printarea').forEach(x => x.remove());
   const el = document.createElement('div'); el.id = 'printarea';
   el.innerHTML = `<h1>${esc(title)}</h1><p class="pmeta">Butler · gedruckt am ${esc(new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>${html}`;
+  if (isIOS()) { el.remove(); return pdfPrint(title, el); }
   document.body.append(el); document.body.classList.add('printing');
   const done = () => { document.body.classList.remove('printing'); el.remove(); window.removeEventListener('afterprint', done); };
   window.addEventListener('afterprint', done);
@@ -248,6 +263,93 @@ function printShopping(r, items) {
     <table class="ptable"><tbody>${items.map(i => { const p = itemProduct(i); return `<tr><td class="pbox">☐</td><td><b>${i.qty} ×</b></td><td><b>${esc(p?.name)}</b>${p?.size || i.note ? `<br><small>${esc([p?.size, i.note].filter(Boolean).join(' · '))}</small>` : ''}</td></tr>`; }).join('')}</tbody></table>
     ${r?.note ? `<p>Hinweis: ${esc(r.note)}</p>` : ''}`);
 }
+
+// iPhone/iPad: Drucken geht in der Startbildschirm-App nicht. Deshalb ein PDF bauen und über „Teilen“ anbieten (dort gibt es „Drucken“).
+let jspdfLoad = null;
+function loadJsPDF() {
+  if (window.jspdf) return Promise.resolve(window.jspdf);
+  return jspdfLoad ||= new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
+    sc.onload = () => window.jspdf ? res(window.jspdf) : rej(new Error('PDF-Baustein fehlt'));
+    sc.onerror = () => { jspdfLoad = null; rej(new Error('Keine Verbindung zum Internet.')); };
+    document.head.append(sc);
+  });
+}
+const pdfTxt = s => String(s || '').replace(/[–—]/g, '-').replace(/[“”„]/g, '"').replace(/[‚‘’]/g, "'").replace(/…/g, '...').replace(/€/g, 'EUR').replace(/☐/g, '').replace(/[^\x00-\xFF]/g, '').replace(/[ \t]+/g, ' ').trim();
+async function pdfPrint(title, el) {
+  const wait = dialog(`<div class="db center-text"><h2>${IC.print} Einen Moment …</h2><p class="muted">Die Druckansicht wird vorbereitet.</p></div>`);
+  try {
+    const { jsPDF } = await loadJsPDF();
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const W = 210, M = 16, B = 287; let y = 20;
+    const need = h => { if (y + h > B) { doc.addPage(); y = 20; } };
+    const para = (txt, size, bold, gap = 2) => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size);
+      const ls = doc.splitTextToSize(pdfTxt(txt), W - 2 * M);
+      for (const l of ls) { need(size * .45); doc.text(l, M, y); y += size * .45; }
+      y += gap;
+    };
+    const cellText = td => { const c = td.cloneNode(true); c.querySelectorAll('br').forEach(b => b.replaceWith('\n')); return c.textContent.split('\n').map(pdfTxt).filter(Boolean); };
+    const table = tb => {
+      const rows = [...tb.querySelectorAll('tr')];
+      const n = Math.max(...rows.map(r => r.children.length));
+      // Spaltenbreiten: Kästchen schmal, kurze Spalten (Uhrzeit, Menge) etwas breiter, Rest teilt sich den Platz
+      const ws = [];
+      for (let i = 0; i < n; i++) {
+        const tds = rows.map(r => r.children[i]).filter(Boolean);
+        if (tds.every(td => td.classList.contains('pbox'))) ws.push(9);
+        else if (tds.every(td => td.textContent.trim().length <= 5)) ws.push(15);
+        else if (tds.every(td => td.textContent.trim().length <= 10)) ws.push(24);
+        else ws.push(0);
+      }
+      const free = W - 2 * M - ws.reduce((a, b) => a + b, 0), flex = ws.filter(w => !w).length || 1;
+      const widths = ws.map(w => w || free / flex);
+      doc.setFontSize(12);
+      for (const tr of rows) {
+        const cells = [...tr.children].map((td, i) => ({ td, lines: td.classList.contains('pbox') ? [] : cellText(td).flatMap(l => doc.splitTextToSize(l, widths[i] - 3)) }));
+        const h = Math.max(1, ...cells.map(c => c.lines.length)) * 5.4 + 3;
+        need(h);
+        let x = M;
+        cells.forEach((c, i) => {
+          if (c.td.classList.contains('pbox')) doc.rect(x + 1, y - 3.8, 4.5, 4.5);
+          c.lines.forEach((l, k) => { doc.setFont('helvetica', k === 0 ? 'bold' : 'normal'); doc.text(l, x, y + k * 5.4); });
+          x += widths[i];
+        });
+        doc.setDrawColor(210); doc.line(M, y + h - 4.2, W - M, y + h - 4.2); doc.setDrawColor(0);
+        y += h;
+      }
+      y += 3;
+    };
+    for (const node of el.children) {
+      if (node.tagName === 'H1') para(node.textContent, 20, true, 1);
+      else if (node.tagName === 'H2') { y += 2; para(node.textContent, 15, true); }
+      else if (node.tagName === 'TABLE') table(node);
+      else para(node.textContent, node.classList.contains('pmeta') ? 10 : 12, false, 3);
+    }
+    const blob = doc.output('blob');
+    const fileName = pdfTxt(title).replace(/[^A-Za-z0-9ÄÖÜäöüß ]+/g, '').trim().replace(/ +/g, '-') + '.pdf';
+    const file = new File([blob], fileName || 'Butler.pdf', { type: 'application/pdf' });
+    wait.close();
+    const d = dialog(`<form method="dialog"><div class="db center-text"><h2>${IC.print} Druckansicht fertig</h2>
+      <p class="muted">Auf „Drucken oder teilen“ tippen, dann <b>Drucken</b> wählen.</p></div>
+      <div class="df"><button class="btn ghost" value="0">Schließen</button><button type="button" class="btn" data-share>${IC.print} Drucken oder teilen</button></div></form>`);
+    d.querySelector('[data-share]').onclick = async () => {
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: pdfTxt(title) });
+        else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.target = '_blank'; a.rel = 'noopener'; document.body.append(a); a.click(); a.remove(); }
+        d.close();
+      } catch (err) { if (err?.name !== 'AbortError') fail(err); }
+    };
+  } catch (err) { wait.close(); fail(err); }
+}
+
+/* ---------- Zahl am App-Symbol ---------- */
+async function updateBadge() {
+  if (!('setAppBadge' in navigator) || !sb || !me) return;
+  try { const n = await rpc('my_badge'); n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge(); } catch (e) { console.warn('App-Symbol', e); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') updateBadge(); });
 
 /* ---------- Schriftgröße und Startbildschirm-Hinweis (pro Gerät) ---------- */
 const FONT_KEY = 'butler-font';
@@ -490,6 +592,7 @@ async function route(soft, keepY) {
     await Promise.all([people(), products(), tiles(), settings(), loadUnread()]);
     applyButlerImg();
     await loadTargets();
+    updateBadge();
     if (page === 'einkauf') await renderShop(arg);
     else if (page === 'neu') await renderNew(arg, arg2);
     else if (page === 'auftrag') await renderOrder(arg);
@@ -597,20 +700,18 @@ function reqCard(r, opts = {}) {
       <div class="row" style="margin-top:6px;gap:8px"><span class="pill ${cls}">${st}</span>${who ? `<span class="muted" style="font-size:.9em">${who}</span>` : ''}
       ${!isParent() && r.status === 'offen' ? `<span class="pill gold">+${r.points} Punkte</span>` : ''}
       ${r.needs_license ? `<span class="pill">Führerschein</span>` : ''}
-      ${targetName(r) && r.status === 'offen' ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}${nu ? `<span class="pill newpill">Neue Nachricht</span>` : ''}</div>
+      ${targetName(r) && r.status === 'offen' ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}${nu ? `<span class="pill newpill">Neue Nachricht</span>` : ''}${r.thanked_at ? `<span class="heartmini" title="Danke gesagt">${IC.heart}</span>` : ''}</div>
       ${opts.thumbs || ''}${stampLine(r)}
     </div></a>`;
 }
 async function renderParentHome(all) {
   const T = cache.tiles.filter(t => tileVisible(t));
   const has = k => T.some(t => t.kind === k);
-  const storiesOn = setting('stories_on');
-  const [reqs, meds, appts, claims, checked, waste, photo, asks] = await Promise.all([
+  const [reqs, meds, appts, claims, checked, waste, photo] = await Promise.all([
     myRequests(all), has('medikamente') ? todaysMeds(me.id) : [], has('termine') ? upcomingAppointments(3) : [],
     setting('rewards_on') ? q(sb.from('reward_claims').select('*').eq('status', 'angefragt').order('created_at')) : [],
     has('checkin') ? q(sb.from('checkins').select('day').eq('profile_id', me.id).eq('day', todayKey())) : [],
-    has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null,
-    storiesOn ? q(sb.from('stories').select('*').eq('person', me.id).is('answered_at', null).order('created_at')) : []]);
+    has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null]);
   const sos = reqs.find(r => r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status));
   const toConfirm = reqs.filter(r => r.status === 'gemeldet');
   const rest = reqs.filter(r => r.status !== 'gemeldet');
@@ -626,8 +727,6 @@ async function renderParentHome(all) {
     ${toConfirm.length ? `<h2 style="margin:6px 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:18px">${toConfirm.map(r => `<div class="card confirm">
       <div class="row"><span class="ic">${typeIcon(r.type)}</span><div class="grow"><h3>${esc(r.title)}</h3><p class="muted">${esc(name(r.assignee))} hat das erledigt. Stimmt das?</p></div></div>
       <div class="row"><button class="btn ok" data-confirm="${r.id}">${IC.tick} Ja, erledigt</button><a class="btn ghost" href="#/aufgabe/${r.id}">Ansehen</a></div></div>`).join('')}</div>` : ''}
-    ${asks.map(st => `<div class="card storyask"><div class="row"><span class="ic">${IC.chat}</span><div class="grow"><small class="muted">${esc(name(st.asked_by))} fragt Sie:</small><h3>${esc(st.question)}</h3></div></div>
-      <div class="row"><button class="btn" data-story="${st.id}">${IC.mic} Antworten</button></div></div>`).join('')}
     ${claims.map(c => `<div class="card confirm" style="margin-bottom:14px"><div class="row"><span class="ic">${IC.gift}</span><div class="grow"><h3>${esc(name(c.profile_id))} möchte einlösen</h3><p>${esc(c.title)}</p></div></div>
       <div class="row"><button class="btn ok" data-claim="${c.id}" data-ok="1">Ja, eingelöst</button><button class="btn ghost" data-claim="${c.id}" data-ok="0">Nein</button></div></div>`).join('')}
     ${wx || waste.length ? `<div class="infos">${wx ? `<div class="card wx" id="wx" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
@@ -640,7 +739,7 @@ async function renderParentHome(all) {
       <div class="list">${appts.map(apptCard).join('')}</div>` : ''}
     <div class="row between" style="margin:28px 0 12px"><h2>${all ? 'Alle Ihre Anfragen' : 'Ihre offenen Anfragen'}</h2>
       <a class="btn ghost small" data-keep href="${all ? '#/' : '#/anfragen'}">${all ? 'Nur offene' : 'Alle zeigen'}</a></div>
-    <div class="list">${rest.length ? rest.map(r => reqCard(r)).join('') : `<div class="card empty">Im Moment ist nichts offen.</div>`}</div>
+    <div class="list">${rest.length ? rest.map(r => remindable(r) ? `<div class="reqwrap">${reqCard(r)}${remindBtn(r)}</div>` : reqCard(r)).join('') : `<div class="card empty">Im Moment ist nichts offen.</div>`}</div>
   </main>`;
   bindHeader();
   if (wx) loadWeather($('#wx'));
@@ -654,11 +753,16 @@ async function renderParentHome(all) {
         const r = await rpc('complete_request', { p_id: +b.dataset.confirm }); confetti(); await route(true);
         return r?.assignee ? thanksDialog(r) : toast('Abgehakt. Danke!');
       }
-      if (b.dataset.story) return storyAnswerDialog(asks.find(x => x.id === +b.dataset.story));
+      if (b.dataset.remind) { const r = reqs.find(x => x.id === +b.dataset.remind); await rpc('remind_request', { p_id: r.id }); toast(r.assignee ? name(r.assignee) + ' wird erinnert.' : 'Die Helfer werden erinnert.'); return route(true); }
       if (b.dataset.claim) { await rpc('settle_claim', { p_id: +b.dataset.claim, p_ok: b.dataset.ok === '1' }); if (b.dataset.ok === '1') confetti(); return route(true); }
     } catch (err) { fail(err); }
   };
 }
+// Erinnern-Knopf auf der Startseite: erst, wenn eine Bitte seit einem Tag wartet (im Detail immer)
+const remindable = r => ['offen', 'uebernommen'].includes(r.status) && r.type !== 'notfall' && Date.now() - new Date(r.sent_at || r.created_at) > 864e5;
+const remindBtn = r => r.nudged_at && Date.now() - new Date(r.nudged_at) < 4 * 3600e3
+  ? `<span class="remindline muted">${IC.bell} Erinnert um ${fmtTime(r.nudged_at)} Uhr</span>`
+  : `<button class="btn ghost small remindline" data-remind="${r.id}">${IC.bell} ${r.assignee ? esc(name(r.assignee)) + ' erinnern' : 'Helfer erinnern'}</button>`;
 function tileLink(t, forId) {
   const f = forId ? '/' + forId : '';
   const href = { anfrage: '#/neu/' + t.key + f, einkauf: '#/einkauf' + f, termine: forId ? '#/termin/' + forId : '#/termine', abfall: '#/abfall', nummern: '#/nummern', dokumente: '#/dokumente', fotos: '#/fotos' }[t.kind] || '#/';
@@ -862,6 +966,8 @@ async function renderRequest(id) {
   const callTo = [];
   if (calls && !isParent() && phoneOf(r.created_by) && r.created_by !== me.id) callTo.push(r.created_by);
   if (calls && r.assignee && r.assignee !== me.id && phoneOf(r.assignee) && (isParent() || isAdmin() || r.created_by === me.id || r.entered_by === me.id)) callTo.push(r.assignee);
+  const canRemind = ['offen', 'uebernommen'].includes(r.status) && r.type !== 'notfall' && (isParent() || isAdmin() || r.created_by === me.id || r.entered_by === me.id) && r.assignee !== me.id;
+  const remindedRecently = r.nudged_at && Date.now() - new Date(r.nudged_at) < 4 * 3600e3;
   const canThank = r.status === 'erledigt' && r.assignee && r.assignee !== me.id && (isParent() || isAdmin() || r.created_by === me.id || r.entered_by === me.id);
 
   app().innerHTML = header(typeTitle(r.type), back) + `<main class="wrap" style="max-width:820px"><div class="stack">
@@ -874,7 +980,9 @@ async function renderRequest(id) {
       ${audio ? `<div><small class="muted">Sprachnachricht</small><audio controls preload="none" src="${esc(audio)}" style="width:100%"></audio></div>` : ''}
       ${r.status === 'gemeldet' ? `<div class="forbox">${esc(name(r.assignee))} hat die Aufgabe als erledigt gemeldet${r.reported_at ? ' (' + ago(r.reported_at) + ')' : ''}.${canConfirm(r) ? ' Bitte abhaken, wenn alles passt.' : ' Jetzt fehlt nur noch der Haken vom Auftraggeber.'}</div>` : ''}
       ${callTo.length ? `<div class="row">${callTo.map(pid => `<a class="btn sec" href="${esc(telHref(phoneOf(pid)))}">${IC.phone} ${esc(name(pid))} anrufen</a>`).join('')}</div>` : ''}
-      ${canThank ? `<button class="btn ${r.thanked_at ? 'ghost small' : 'ok big'}" data-thanks style="align-self:flex-start">${IC.heart} ${r.thanked_at ? 'Noch einmal Danke sagen' : 'Danke sagen'}</button>` : ''}
+      ${canThank && !r.thanked_at ? `<button class="btn ok big" data-thanks style="align-self:flex-start">${IC.heart} Danke sagen</button>` : ''}
+      ${r.thanked_at && r.assignee ? `<span class="pill heartpill" style="align-self:flex-start">${IC.heart} ${r.assignee === me.id ? 'Dafür hast du ein Dankeschön bekommen' : 'Danke gesagt'} · ${esc(fmtDate(r.thanked_at))}</span>` : ''}
+      ${canRemind ? `<button class="btn sec" data-act="remind" style="align-self:flex-start" ${remindedRecently ? 'disabled' : ''}>${IC.bell} ${remindedRecently ? 'Erinnert um ' + fmtTime(r.nudged_at) + ' Uhr' : r.assignee ? esc(name(r.assignee)) + ' erinnern' : 'Helfer erinnern'}</button>` : ''}
       <div class="row">
         ${!isParent() && r.status === 'offen' && (isForMe(r) || r.type === 'notfall') ? `<button class="btn ok" data-act="take">Ich übernehme das</button>` : ''}
         ${mine && r.status === 'uebernommen' ? `<button class="btn ok" data-act="report">${IC.tick} Ich bin fertig</button>` : ''}
@@ -925,6 +1033,7 @@ async function renderRequest(id) {
         return;
       }
       if (act === 'ics') return downloadIcs(requestIcs(r));
+      if (act === 'remind') { await rpc('remind_request', { p_id: id }); toast(r.assignee ? name(r.assignee) + ' wird erinnert.' : 'Die Helfer werden erinnert.'); return route(true); }
       if (act === 'print') return printShopping(r, items);
       if (act === 'bon') return receiptDialog(r, false);
       if (act === 'report') {
@@ -1000,12 +1109,13 @@ async function renderHelper(tab) {
     return `<div class="thumbs">${its.slice(0, 8).map(i => art(itemProduct(i))).join('')}${its.length > 8 ? `<span class="pill">+${its.length - 8}</span>` : ''}</div>`;
   };
   const firstName = me.display_name.split(' ')[0];
+  const hearts = tab === 'offen' ? await heartCount().catch(() => ({ total: 0 })) : { total: 0 };
   const busy = mine.filter(r => r.status === 'uebernommen').length;
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig" style="width:72px;height:72px">${BUTLER}</span><div><h1>${tab === 'meine' ? 'Deine Aufgaben' : `Hallo ${esc(firstName)}!`}</h1>
     <p class="muted">${tab === 'meine' ? (mine.length ? 'Das hast du übernommen. Wenn du fertig bist, tippe auf „Ich bin fertig“. Abhaken macht der Auftraggeber.' : '') : open.length ? `${open.length} ${open.length === 1 ? 'Aufgabe wartet' : 'Aufgaben warten'} auf jemanden.` : 'Gerade ist alles versorgt.'}</p></div></div>
-    ${tab === 'offen' ? installHint() : ''}
-    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(p.display_name)).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a>${setting('stories_on') ? `<a class="btn ghost" href="#/geschichten">${IC.chat} Oma und Opa fragen</a>` : ''}</div>` : ''}
+    ${tab === 'offen' ? installHint() + heartLine(hearts) : ''}
+    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(p.display_name)).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a>${setting('stories_on') ? `<a class="btn ghost" href="#/geschichten">${IC.book} Geschichten sammeln</a>` : ''}</div>` : ''}
     ${toConfirm.length && tab === 'offen' ? `<h2 style="margin:0 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:22px">${toConfirm.map(r => reqCard(r, { from: true })).join('')}</div>` : ''}
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
     <div class="list">${list.length ? list.map(r => reqCard(r, { from: true, thumbs: thumbs(r) })).join('') :
@@ -1045,37 +1155,81 @@ function lastMonths(n) {
   for (let i = 0; i < n; i++) { out.push(dayKey(d).slice(0, 7) + '-01'); d.setMonth(d.getMonth() - 1); }
   return out;
 }
+// Abzeichen mit Stufen (Bronze, Silber, Gold). „need“: nur sichtbar, wenn die passende Kachel/Funktion an ist – schon verdiente bleiben immer sichtbar.
+const tileOn = k => (cache.tiles || []).some(t => t.active && (t.key === k || t.kind === k));
 const BADGES = [
-  ['erste', 'Erste Hilfe', '1 Aufgabe erledigt', s => s.done >= 1, IC.heart],
-  ['einkauf', 'Einkaufsheld', '10 Einkäufe', s => s.types.einkauf >= 10, IC.einkauf],
-  ['fahrt', 'Chauffeur', '5 Fahrten', s => s.types.fahrt >= 5, IC.fahrt],
-  ['technik', 'Technik-Profi', '5 Technik-Aufgaben', s => s.types.technik >= 5, IC.technik],
-  ['defekt', 'Handwerker', '5 Reparaturen', s => s.types.defekt >= 5, IC.defekt],
-  ['spring', 'Einspringer', 'Für jemanden eingesprungen', s => s.jumps >= 1, IC.repeat],
-  ['notfall', 'Retter', 'Einen Notfall übernommen', s => s.types.notfall >= 1, IC.notfall],
-  ['foto', 'Fotograf', '5 Fotos geteilt', s => s.photos >= 5, IC.cam],
-  ['sammler', 'Sammler', '6 verschiedene Karten', s => s.cards >= 6, IC.star],
-  ['treu', 'Treue Seele', '50 Aufgaben erledigt', s => s.done >= 50, IC.gift]
+  ['erste', 'Erste Hilfe', s => s.done, [1], IC.heart, () => true, 'Aufgabe erledigt'],
+  ['einkauf', 'Einkaufsheld', s => s.types.einkauf || 0, [10, 25, 50], IC.einkauf, () => tileOn('einkauf'), 'Einkäufe'],
+  ['fahrt', 'Chauffeur', s => s.types.fahrt || 0, [5, 15, 30], IC.fahrt, () => tileOn('fahrt') && me.has_license, 'Fahrten'],
+  ['technik', 'Technik-Profi', s => s.types.technik || 0, [5, 15, 30], IC.technik, () => tileOn('technik'), 'Technik-Aufgaben'],
+  ['defekt', 'Handwerker', s => s.types.defekt || 0, [5, 15, 30], IC.defekt, () => tileOn('defekt'), 'Reparaturen'],
+  ['spring', 'Einspringer', s => s.jumps, [1, 5, 15], IC.repeat, () => true, 'Mal eingesprungen'],
+  ['notfall', 'Retter', s => s.types.notfall || 0, [1, 3, 5], IC.notfall, () => tileOn('notfall'), 'Notfälle übernommen'],
+  ['foto', 'Fotograf', s => s.photos, [5, 20, 50], IC.cam, () => tileOn('fotos'), 'Fotos geteilt'],
+  ['sammler', 'Sammler', s => s.cards, [6, 12, 24], IC.star, () => setting('cards_on'), 'verschiedene Karten'],
+  ['herz', 'Herzensmensch', s => s.hearts, [3, 10, 25], IC.heart, () => true, 'Dankeschöns erhalten'],
+  ['treu', 'Treue Seele', s => s.done, [25, 50, 100], IC.gift, () => true, 'Aufgaben erledigt']
 ];
+const TIER = ['Bronze', 'Silber', 'Gold'];
+const curSeason = () => { const m = +todayKey().slice(5, 7); return m === 12 || m <= 2 ? 'winter' : m <= 5 ? 'fruehling' : m <= 8 ? 'sommer' : 'herbst'; };
+function badgeHtml([k, n, val, steps, ic, need, unit], st) {
+  const v = val(st), got = steps.filter(x => v >= x).length;
+  if (!got && !need()) return '';
+  const single = steps.length === 1;
+  const next = steps[got];
+  const prev = got ? steps[got - 1] : 0;
+  const pct = next ? Math.round((v - prev) / (next - prev) * 100) : 100;
+  const tier = got ? (single ? '' : TIER[got - 1]) : '';
+  return `<div class="badge ${got ? 't' + (single ? 3 : got) : 'off'}" title="${esc(n)}"><span>${ic}</span><b>${esc(n)}</b>
+    ${tier ? `<em class="tier">${tier}</em>` : ''}<small>${v} ${esc(unit)}</small>
+    ${next ? `<div class="track"><i style="width:${Math.max(4, pct)}%"></i></div><small>noch ${next - v} bis ${single ? 'zum Abzeichen' : TIER[got]}</small>` : `<small>${single ? '' : 'Höchste Stufe!'}</small>`}</div>`;
+}
+// Herzen: wie oft sich jemand bei dieser Person bedankt hat (Monat und gesamt)
+async function heartCount(pid = me.id) {
+  const rows = await q(sb.from('requests').select('thanked_at').eq('assignee', pid).not('thanked_at', 'is', null));
+  const m = todayKey().slice(0, 7);
+  return { total: rows.length, month: rows.filter(r => dayKey(r.thanked_at).slice(0, 7) === m).length };
+}
+const heartLine = h => h.total ? `<div class="hearts">${IC.heart}<span><b>${h.month}</b> ${h.month === 1 ? 'Dankeschön' : 'Dankeschöns'} in diesem Monat erhalten <small class="muted">· insgesamt ${h.total}</small></span></div>` : '';
+// Darf ich diese Belohnung einlösen? (Gruppe, ab 18)
+function rewardOk(w, myGroups) {
+  if ((w.target_groups || []).length && !w.target_groups.some(g => myGroups.includes(g))) return false;
+  if (w.adult_only && !(me.birth_year && new Date().getFullYear() - me.birth_year >= 18)) return false;
+  return true;
+}
+function cardZoom(c, count) {
+  const d = dialog(`<div class="zoomwrap" role="button" aria-label="Schließen"><div class="cd zoomcard">${cardArt(c)}</div>
+    <p class="zoomtxt"><b>${esc(c[1])}</b>${c[4] ? ` · ${esc(SEASONS.find(x => x[0] === c[4])?.[1] || '')}-Serie` : c[0] === 'gold' ? ' · sehr selten' : ''}${count > 1 ? ` · ${count}× gesammelt` : ''}</p></div>`);
+  d.classList.add('zoomd');
+  d.addEventListener('click', () => d.close());
+}
 async function renderRanking() {
   const cur = monthKey(Date.now());
   const histOk = isAdmin() || setting('ranking_history');
   if (!rankMonth || (!histOk && rankMonth !== cur)) rankMonth = cur;
-  const [rows, log, balance, rewards, claims, drops, done, photos] = await Promise.all([
+  const [rows, log, balance, rewards, claims, drops, done, photos, myG] = await Promise.all([
     rpc('ranking', { p_month: rankMonth }),
     q(sb.from('points_log').select('points,reason').eq('profile_id', me.id)),
     rpc('my_balance'),
     setting('rewards_on') ? q(sb.from('rewards').select('*').eq('active', true).order('points')) : [],
     setting('rewards_on') ? q(sb.from('reward_claims').select('*').eq('profile_id', me.id).order('created_at', { ascending: false }).limit(10)) : [],
     q(sb.from('card_drops').select('*').eq('profile_id', me.id).order('created_at')),
-    q(sb.from('requests').select('type').eq('assignee', me.id).eq('status', 'erledigt')),
-    q(sb.from('photos').select('id').eq('created_by', me.id))]);
+    q(sb.from('requests').select('type,done_at,thanked_at').eq('assignee', me.id).eq('status', 'erledigt')),
+    q(sb.from('photos').select('id').eq('created_by', me.id)),
+    q(sb.from('profile_groups').select('group_id').eq('profile_id', me.id))]);
+  const rewardsMine = rewards.filter(w => rewardOk(w, myG.map(g => g.group_id)));
+  const mKey = todayKey().slice(0, 7);
+  const hearts = { total: done.filter(r => r.thanked_at).length, month: done.filter(r => r.thanked_at && dayKey(r.thanked_at).slice(0, 7) === mKey).length };
+  // Stempelkarte: ein Stempel für jeden Monat mit genug erledigten Aufgaben
+  const goal = Math.max(1, +setting('monthly_goal', 3) || 3), year = todayKey().slice(0, 4);
+  const perMonth = Array.from({ length: 12 }, (_, i) => done.filter(r => r.done_at && dayKey(r.done_at).slice(0, 7) === `${year}-${String(i + 1).padStart(2, '0')}`).length);
+  const curM = +todayKey().slice(5, 7) - 1;
   const life = log.reduce((a, l) => a + l.points, 0);
   const L = level(life);
   const monthPts = +(rows.find(r => r.profile_id === me.id)?.points || 0);
   const groupsN = [...new Set(rows.map(r => r.group_name))];
   const own = [...new Set(drops.map(d => d.card))];
-  const st = { done: done.length, types: done.reduce((a, r) => (a[r.type] = (a[r.type] || 0) + 1, a), {}), jumps: log.filter(l => /Einspring/.test(l.reason)).length, photos: photos.length, cards: own.length };
+  const st = { done: done.length, types: done.reduce((a, r) => (a[r.type] = (a[r.type] || 0) + 1, a), {}), jumps: log.filter(l => /Einspring/.test(l.reason)).length, photos: photos.length, cards: own.length, hearts: hearts.total };
   const pending = claims.filter(c => c.status === 'angefragt');
   app().innerHTML = header('Punkte') + `<main class="wrap" style="max-width:760px"><div class="stack">
     <div class="score"><span class="fig" style="width:72px;height:72px;flex:none">${BUTLER}</span><div class="grow">
@@ -1089,16 +1243,24 @@ async function renderRanking() {
       return `<div class="card"><h2>Familie ${esc(g)}</h2>${rs.map((r, i) => `<div class="rank ${r.profile_id === me.id ? 'me' : ''}"><span class="pos ${i === 0 && +r.points > 0 ? 'g1' : ''}">${i + 1}</span>
         <span class="grow"><b>${esc(r.display_name)}</b><br><small class="muted">${r.done} erledigt</small></span><b>${r.points}</b></div>`).join('')}</div>`;
     }).join('') : `<div class="card empty">Du bist noch keiner Familie zugeordnet. Das macht der Admin.</div>`}
-    ${setting('rewards_on') && (rewards.length || pending.length) ? `<div class="card stack"><div class="row between"><h2>Belohnungen</h2><span class="pill gold">${balance} Punkte frei</span></div>
+    ${heartLine(hearts)}
+    <div class="card stack"><div class="row between"><h2>Stempelkarte ${year}</h2><span class="pill ${perMonth[curM] >= goal ? 'ok' : ''}">${perMonth[curM] >= goal ? 'Diesen Monat geschafft!' : `Diesen Monat ${perMonth[curM]} von ${goal}`}</span></div>
+      <div class="stamps">${perMonth.map((n, i) => `<div class="stamp ${n >= goal ? 'on' : ''} ${i === curM ? 'cur' : ''}"><span>${n >= goal ? IC.star : i <= curM ? n : ''}</span><small>${new Date(2026, i, 15).toLocaleDateString('de-DE', { month: 'short' }).replace('.', '')}</small></div>`).join('')}</div>
+      <p class="muted">Jeden Monat mit mindestens ${goal} erledigten Aufgaben gibt es einen Stempel.</p></div>
+    ${setting('rewards_on') && (rewardsMine.length || pending.length) ? `<div class="card stack"><div class="row between"><h2>Belohnungen</h2><span class="pill gold">${balance} Punkte frei</span></div>
       <p class="muted">Die Belohnungen legen Oma und Opa fest. Beim Einlösen werden die Punkte abgezogen, die Rangliste bleibt gleich.</p>
-      ${rewards.map(w => `<div class="reward"><div class="grow"><b>${esc(w.title)}</b><br><small class="muted">${w.points} Punkte</small>
+      ${rewardsMine.map(w => `<div class="reward"><div class="grow"><b>${esc(w.title)}</b><br><small class="muted">${w.points} Punkte</small>
         <div class="track"><i style="width:${Math.min(100, Math.round(balance / w.points * 100))}%"></i></div></div>
         <button class="btn small ${balance >= w.points ? 'ok' : 'ghost'}" data-claim="${w.id}" ${balance >= w.points ? '' : 'disabled'}>Einlösen</button></div>`).join('')}
       ${pending.map(c => `<p class="pill warn">Angefragt: ${esc(c.title)}</p>`).join('')}</div>` : ''}
     ${setting('cards_on') ? `<div class="card stack"><div class="row between"><h2>Sammelalbum</h2><span class="pill">${own.length} von ${CARDS.length}</span></div>
-      <div class="album">${CARDS.map(c => own.includes(c[0]) ? `<div class="cd">${cardArt(c)}${drops.filter(d => d.card === c[0]).length > 1 ? `<span class="pill">${drops.filter(d => d.card === c[0]).length}×</span>` : ''}</div>` : `<div class="cd off"><span>?</span></div>`).join('')}</div>
-      <p class="muted">Jede abgehakte Aufgabe mit Punkten bringt eine Karte. Der Goldene Butler ist selten.</p></div>` : ''}
-    <div class="card stack"><h2>Abzeichen</h2><div class="badges">${BADGES.map(([k, n, d, ok, ic]) => `<div class="badge ${ok(st) ? '' : 'off'}" title="${esc(d)}"><span>${ic}</span><b>${esc(n)}</b><small>${esc(d)}</small></div>`).join('')}</div></div>
+      ${[['', 'Grundserie'], ...SEASONS].map(([sk, sl]) => {
+        const cs = CARDS.filter(c => (c[4] || '') === sk), nowS = sk && sk === curSeason();
+        return `<h3 class="albumh">${esc(sl)}${sk ? ` <small class="muted">${cs.filter(c => own.includes(c[0])).length} von ${cs.length}${nowS ? ' · gibt es gerade' : ''}</small>` : ''}</h3>
+        <div class="album">${cs.map(c => { const n = drops.filter(d => d.card === c[0]).length; return n ? `<button class="cd" data-card="${c[0]}" aria-label="${esc(c[1])} groß ansehen">${cardArt(c)}${n > 1 ? `<span class="pill">${n}×</span>` : ''}</button>` : `<div class="cd off"><span>?</span></div>`; }).join('')}</div>`;
+      }).join('')}
+      <p class="muted">Jede abgehakte Aufgabe mit Punkten bringt eine Karte. Jede Jahreszeit hat eine eigene Serie, die es nur in diesen drei Monaten gibt. Der Goldene Butler ist selten. Tippe auf eine Karte, um sie groß zu sehen.</p></div>` : ''}
+    <div class="card stack"><h2>Abzeichen</h2><p class="muted">Jedes Abzeichen hat drei Stufen: Bronze, Silber und Gold.</p><div class="badges">${BADGES.map(b => badgeHtml(b, st)).join('')}</div></div>
   </div></main>` + tabs('rangliste');
   bindHeader();
   const fresh = drops.filter(d => !d.seen);
@@ -1111,8 +1273,9 @@ async function renderRanking() {
     const b = e.target.closest('button'); if (!b) return;
     try {
       if (b.dataset.month) { rankMonth = b.dataset.month; return route(true); }
+      if (b.dataset.card) { const c = CARDS.find(x => x[0] === b.dataset.card); return cardZoom(c, drops.filter(d => d.card === c[0]).length); }
       if (b.dataset.claim) {
-        const w = rewards.find(x => x.id === +b.dataset.claim);
+        const w = rewardsMine.find(x => x.id === +b.dataset.claim);
         if (!(await ask(w.title + ' einlösen?', `Dafür werden ${w.points} Punkte abgezogen. Oma und Opa bekommen Bescheid.`, 'Einlösen', 'Abbrechen'))) return;
         await rpc('claim_reward', { p_reward: w.id }); confetti(); toast('Angefragt! Oma und Opa melden sich.'); return route(true);
       }
@@ -1122,12 +1285,13 @@ async function renderRanking() {
 
 /* ---------- Profil, Push, Gerät ---------- */
 async function renderProfile() {
-  const pushState = await pushStatus();
+  const [pushState, hearts] = await Promise.all([pushStatus(), isParent() ? { total: 0 } : heartCount().catch(() => ({ total: 0 }))]);
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   app().innerHTML = header(isParent() ? 'Einstellungen' : 'Ich', isParent() ? '#/' : '') + `<main class="wrap" style="max-width:720px"><div class="stack">
     <div class="card row">${avatar(me.id, 64)}<div style="flex:1 1 170px"><h2>${esc(me.display_name)}</h2><p class="muted">Angemeldet als „${esc(me.username)}“ · ${me.role === 'eltern' ? 'Oma/Opa' : me.role === 'admin' ? 'Admin' : 'Helfer'}${me.has_license ? ' · Führerschein' : ''}</p></div>
       <label class="btn ghost small filebtn">${IC.cam} ${me.avatar ? 'Foto ändern' : 'Mein Foto'}<input type="file" accept="image/*" data-avatar hidden></label></div>
+    ${heartLine(hearts)}
     <div class="card stack"><h2>Schriftgröße</h2>
       <p class="muted">Gilt nur auf diesem Gerät.</p>
       <div class="chips" data-group="font">${['Normal', 'Groß', 'Sehr groß'].map((l, i) => `<button type="button" class="chip" data-v="${i}" aria-pressed="${i === store.get(FONT_KEY, 0)}">${l}</button>`).join('')}</div></div>
@@ -1149,7 +1313,7 @@ async function renderProfile() {
       <p class="muted">Angemeldet: ${accounts().map(a => esc(a.username)).join(', ')}</p>
       <div class="row"><a class="btn sec" href="#/login/weitere">Weitere Person anmelden</a>${accounts().length > 1 ? `<a class="btn sec" href="#/wer">Person wechseln</a>` : ''}
       <button class="btn ghost" data-act="logout">${esc(me.display_name)} abmelden</button></div></div>
-    <p class="muted" style="text-align:center">Butler · Version 5.1<br><small>©2027 Thomas Schröder</small></p>
+    <p class="muted" style="text-align:center">Butler · Version 6<br><small>©2027 Thomas Schröder</small></p>
   </div></main>` + (isParent() ? '' : tabs('profil'));
   bindHeader();
   const av = $('[data-avatar]');
@@ -1239,6 +1403,7 @@ async function renderAdmin(section) {
   if (section === 'ha') return adminHA();
   if (section === 'bilder') return adminImages();
   if (section === 'funktionen') return adminFeatures();
+  if (section === 'reset') return adminReset();
   app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:900px"><div class="tiles">
     <a class="tile" href="#/admin/benutzer"><span class="ic">${IC.besuch}</span><b>Benutzer und Familien</b><span>Anlegen, Passwort, Führerschein, Gruppen</span></a>
     <a class="tile" href="#/admin/kacheln"><span class="ic">${IC.grid}</span><b>Kacheln und Felder</b><span>Was Oma und Opa sehen, Führerschein, Punkte</span></a>
@@ -1256,7 +1421,8 @@ async function renderAdmin(section) {
     <a class="tile" href="#/admin/push"><span class="ic">${IC.bell}</span><b>Benachrichtigungen</b><span>Einmalig einrichten</span></a>
     <a class="tile" href="#/admin/ha"><span class="ic">${IC.home}</span><b>Home Assistant</b><span>Anzeige im Smart Home</span></a>
     <a class="tile" href="#/admin/bilder"><span class="ic">${IC.image}</span><b>Bilder</b><span>Butler, Kacheln und Fotos der Personen austauschen</span></a>
-    <a class="tile" href="#/admin/funktionen"><span class="ic">${IC.toggle}</span><b>Weitere Funktionen</b><span>Anrufknöpfe, Danke-Bonus, Geschichten-Fragen</span></a>
+    <a class="tile" href="#/admin/funktionen"><span class="ic">${IC.toggle}</span><b>Weitere Funktionen</b><span>Alte Aufgaben, Zeit-Zeile, Stempelkarte, Anrufknöpfe, Danke-Bonus, Geschichten</span></a>
+    <a class="tile" href="#/admin/reset"><span class="ic">${IC.trash}</span><b>Zurücksetzen</b><span>Nach dem Testbetrieb: Daten löschen, vorher sichern</span></a>
   </div></main>` + tabs('admin');
   bindHeader();
 }
@@ -1301,6 +1467,7 @@ function userDialog(p, gs, mineG) {
     <label class="f" for="up">Passwort (mindestens 6 Zeichen)</label><input class="in-f" id="up" required minlength="6" autocomplete="new-password">` : ''}
     <label class="f">Rolle</label><div class="chips" data-group="role">${[['helfer', 'Helfer'], ['eltern', 'Oma/Opa'], ['admin', 'Admin']].map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${(p?.role || 'helfer') === k}">${l}</button>`).join('')}</div>
     ${!isNew ? `<label class="f" for="uph">Telefon (für Notfälle, freiwillig)</label><input class="in-f" id="uph" type="tel" maxlength="30" value="${esc(p.phone || '')}" placeholder="z. B. 0171 1234567">` : ''}
+    <label class="f" for="uby">Geburtsjahr (freiwillig, für Belohnungen „ab 18“)</label><input class="in-f" id="uby" type="number" inputmode="numeric" min="1900" max="${new Date().getFullYear()}" value="${p?.birth_year || ''}" placeholder="z. B. 2012" style="width:140px">
     <label class="check"><input type="checkbox" id="ul" ${p?.has_license ? 'checked' : ''}> Hat Führerschein (darf Fahrdienste übernehmen)</label>
     ${!isNew ? `<label class="check"><input type="checkbox" id="ua" ${p.active ? 'checked' : ''}> Aktiv (darf sich anmelden)</label>` : ''}
     <label class="f">Familien und Gruppen</label>${gs.map(g => `<label class="check"><input type="checkbox" name="g" value="${g.id}" ${mineG.includes(g.id) ? 'checked' : ''}> ${esc(g.name)} <small class="muted">${g.kind === 'familie' ? 'Familie' : 'Gruppe'}</small></label>`).join('')}
@@ -1323,8 +1490,12 @@ function userDialog(p, gs, mineG) {
     const gIds = [...d.querySelectorAll('input[name=g]:checked')].map(i => +i.value);
     const role = chipVal(d, 'role');
     try {
-      if (isNew) await rpc('admin_create_user', { p_username: d.querySelector('#uu').value.trim(), p_password: d.querySelector('#up').value, p_display_name: d.querySelector('#un').value.trim(), p_role: role, p_has_license: d.querySelector('#ul').checked, p_groups: gIds });
-      else {
+      const by = +d.querySelector('#uby').value || null;
+      if (isNew) {
+        const nid = await rpc('admin_create_user', { p_username: d.querySelector('#uu').value.trim(), p_password: d.querySelector('#up').value, p_display_name: d.querySelector('#un').value.trim(), p_role: role, p_has_license: d.querySelector('#ul').checked, p_groups: gIds });
+        if (by && nid) await rpc('admin_set_birth_year', { p_id: nid, p_year: by });
+      } else {
+        if (by !== (p.birth_year || null)) await rpc('admin_set_birth_year', { p_id: p.id, p_year: by });
         await rpc('admin_update_user', { p_id: p.id, p_display_name: d.querySelector('#un').value.trim(), p_role: role, p_has_license: d.querySelector('#ul').checked, p_active: d.querySelector('#ua').checked, p_groups: gIds });
         const ph = d.querySelector('#uph').value.trim() || null;
         if (ph !== (p.phone || null)) await q(sb.from('profiles').update({ phone: ph }).eq('id', p.id));
@@ -1952,7 +2123,7 @@ async function renderPhotos() {
   const canDel = r => r.created_by === me.id || isAdmin() || isParent();
   app().innerHTML = header('Fotowand', isParent() ? '#/' : isAdmin() ? '#/admin' : '#/') + `<main class="wrap"><div class="stack">
     <div class="row between"><h1>Fotowand</h1><div class="row">${rows.length ? `<a class="btn sec" href="#/diashow">${IC.play} Diashow</a>` : ''}<button class="btn" data-up>${IC.cam} Foto teilen</button></div></div>
-    ${!isParent() ? `<p class="muted">Fotos hier sehen Oma und Opa auf ihrer Startseite und in der Diashow.${setting('stories_on') ? ` Unter <a href="#/geschichten">„Oma und Opa fragen“</a> kannst du ihnen Fragen stellen, die Antworten erscheinen hier als Erinnerungen.` : ''}</p>` : ''}
+    ${!isParent() ? `<p class="muted">Fotos hier sehen Oma und Opa auf ihrer Startseite und in der Diashow.${setting('stories_on') ? ` Unter <a href="#/geschichten">„Geschichten sammeln“</a> hältst du fest, was Oma und Opa erzählen. Das erscheint hier als Erinnerung.` : ''}</p>` : ''}
     ${mem.length ? `<h2>${IC.book} Erinnerungen</h2><div class="memories">${mem.map(st => storyCard(st, murls, isAdmin())).join('')}</div><h2 style="margin-top:10px">Fotos</h2>` : ''}
     <div class="photos">${rows.map(r => `<figure class="ph"><img src="${esc(urls[r.path] || '')}" alt="${esc(r.caption)}" loading="lazy" data-big="${r.id}">
       <figcaption>${r.caption ? esc(r.caption) + '<br>' : ''}<small class="muted">${esc(name(r.created_by))}, ${ago(r.created_at)}</small>${canDel(r) ? `<button class="iconbtn" data-del="${r.id}" aria-label="Foto löschen">${IC.trash}</button>` : ''}</figcaption></figure>`).join('') || `<div class="card empty"><span class="fig">${BUTLER}</span>Noch keine Fotos. ${isParent() ? 'Die Familie kann hier Bilder teilen.' : 'Mach den Anfang!'}</div>`}</div>
@@ -2019,9 +2190,9 @@ async function renderSlideshow() {
 
 /* ---------- Danke sagen (Version 5) ---------- */
 async function thanksDialog(r) {
-  if (!r?.assignee) return;
+  if (!r?.assignee || r.thanked_at) return;
   const bonus = +setting('thanks_bonus', 5) || 0;
-  let gets = bonus > 0 && !r.thanked_at;
+  let gets = bonus > 0;
   if (gets && setting('points_only_grandkids')) {
     try {
       const pg = await q(sb.from('profile_groups').select('group_id').eq('profile_id', r.assignee));
@@ -2030,23 +2201,18 @@ async function thanksDialog(r) {
     } catch { gets = false; }
   }
   const who = name(r.assignee);
+  // Ein Tipp genügt: das Dankeschön geht sofort raus (ohne Text oder Sprachnachricht)
   const d = dialog(`<form method="dialog"><div class="db center-text thanks">
     ${avatar(r.assignee, 110)}
     <h2>${esc(who)} Danke sagen?</h2>
-    <p class="muted">„${esc(r.title)}“ ist erledigt.${gets ? ` ${esc(who)} bekommt dafür ${bonus} Bonuspunkte.` : ''}</p>
-    <label class="f" for="tt" style="text-align:left">Ein paar Worte (freiwillig)</label>
-    <textarea class="in-f" id="tt" maxlength="500" placeholder="z. B. Du bist ein Schatz!"></textarea>
-    ${voiceBox()}</div>
+    <p class="muted">„${esc(r.title)}“ ist erledigt.${gets ? ` ${esc(who)} bekommt dafür ${bonus} Bonuspunkte.` : ''}</p></div>
     <div class="df"><button class="btn ghost" value="0" formnovalidate>Später</button><button class="btn ok big" value="1">${IC.heart} Danke sagen</button></div></form>`);
-  const voice = bindVoice(d, d.querySelector('#tt'));
   d.querySelector('form').addEventListener('submit', async ev => {
-    if (ev.submitter?.value !== '1') { if (voice?.on) voice.stop(); return; }
+    if (ev.submitter?.value !== '1') return;
     ev.preventDefault(); ev.submitter.disabled = true;
     try {
-      if (voice?.on) await voice.stop();
-      const audio = voice?.blob ? await uploadVoice(voice.blob) : null;
-      await rpc('say_thanks', { p_id: r.id, p_text: d.querySelector('#tt').value.trim(), p_audio: audio });
-      d.close(); confetti(); toast(`${who} bekommt Ihr Dankeschön.`); route(true);
+      await rpc('say_thanks', { p_id: r.id });
+      d.close(); confetti(); toast(`${who} bekommt Ihr Dankeschön. ♥`); route(true);
     } catch (err) { fail(err); ev.submitter.disabled = false; }
   });
 }
@@ -2057,15 +2223,17 @@ function storyQuestions() {
   const extra = (setting('story_extra', []) || []).filter(x => typeof x === 'string' && x.trim()).map((text, j) => ({ cat: 'Eigene Fragen', text: text.trim(), i: 'x' + j }));
   return [...STORY_Q.filter(x => !off.has(x.i)), ...extra];
 }
-function storyAnswerDialog(st) {
-  if (!st) return;
-  const d = dialog(`<form method="dialog"><div class="db"><small class="muted">${esc(name(st.asked_by))} fragt:</small><h2>${esc(st.question)}</h2>
-    <p class="muted">Erzählen Sie einfach. Die Antwort erscheint als Erinnerung auf der Fotowand.</p>
+// Der Helfer hat Oma oder Opa persönlich gefragt und hält die Antwort fest
+function recordStoryDialog(question, person) {
+  if (!person) return toast('Es gibt noch keine Oma und keinen Opa in der App.', true);
+  const d = dialog(`<form method="dialog"><div class="db"><small class="muted">Antwort von ${esc(name(person))} festhalten</small>
+    <label class="f" for="sq">Die Frage</label><textarea class="in-f" id="sq" maxlength="300" rows="2" required>${esc(question || '')}</textarea>
+    <p class="muted">Am besten direkt beim Erzählen aufnehmen (mit Erlaubnis). Oder kurz aufschreiben.</p>
     ${voiceBox()}
-    <label class="f" for="sa">Oder schreiben</label><textarea class="in-f" id="sa" maxlength="5000" rows="4"></textarea>
-    <label class="f" for="sp">Ein Foto dazu (freiwillig)</label><input class="in-f" id="sp" type="file" accept="image/*">
+    <label class="f" for="sa">Aufschreiben</label><textarea class="in-f" id="sa" maxlength="5000" rows="4"></textarea>
+    <label class="f" for="sp">Ein Foto dazu (freiwillig, z. B. ein altes Bild)</label><input class="in-f" id="sp" type="file" accept="image/*">
     <img id="spv" alt="" style="display:none;width:100%;border-radius:14px;margin-top:10px"></div>
-    <div class="df"><button class="btn ghost" value="0" formnovalidate>Später</button><button class="btn" value="1">Antwort schicken</button></div></form>`);
+    <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Als Erinnerung speichern</button></div></form>`);
   const voice = bindVoice(d, d.querySelector('#sa'));
   let photo = null;
   d.querySelector('#sp').onchange = async ev => {
@@ -2076,16 +2244,15 @@ function storyAnswerDialog(st) {
     if (ev.submitter?.value !== '1') { if (voice?.on) voice.stop(); return; }
     ev.preventDefault();
     if (voice?.on) await voice.stop();
-    const text = d.querySelector('#sa').value.trim();
-    if (!text && !voice?.blob && !photo) return toast('Bitte etwas erzählen, schreiben oder ein Foto wählen.', true);
+    const qtext = d.querySelector('#sq').value.trim(), text = d.querySelector('#sa').value.trim();
+    if (qtext.length < 3) return toast('Bitte die Frage angeben.', true);
+    if (!text && !voice?.blob && !photo) return toast('Bitte aufnehmen, aufschreiben oder ein Foto wählen.', true);
     ev.submitter.disabled = true;
     try {
-      let id = st.id;
-      if (!id) id = (await q(sb.from('stories').insert({ question: st.question, person: me.id }).select().single())).id;
       const audio = voice?.blob ? await uploadVoice(voice.blob) : null;
       const pic = photo ? await uploadFile(`story/${me.id}/${rid()}.jpg`, photo, 'image/jpeg') : null;
-      await rpc('answer_story', { p_id: id, p_text: text, p_audio: audio, p_photo: pic });
-      d.close(); confetti(); toast('Danke! Ihre Geschichte ist jetzt auf der Fotowand.'); route(true);
+      await rpc('record_story', { p_person: person, p_question: qtext, p_text: text, p_audio: audio, p_photo: pic });
+      d.close(); confetti(); toast('Gespeichert! Die Erinnerung ist jetzt auf der Fotowand.'); storyPick = null; route(true);
     } catch (err) { fail(err); ev.submitter.disabled = false; }
   });
 }
@@ -2094,7 +2261,7 @@ async function storyMedia(rows) {
   return paths.length ? signedUrls(paths).catch(() => ({})) : {};
 }
 function storyCard(st, urls, del) {
-  return `<div class="card memory"><div class="row between"><small class="muted">${esc(name(st.asked_by))} hat gefragt${st.person !== st.asked_by ? '' : ''}</small>${del ? `<button class="iconbtn" data-sdel="${st.id}" aria-label="Erinnerung löschen">${IC.trash}</button>` : ''}</div>
+  return `<div class="card memory"><div class="row between"><small class="muted">${esc(name(st.asked_by))} hat gefragt</small>${del ? `<button class="iconbtn" data-sdel="${st.id}" aria-label="Erinnerung löschen">${IC.trash}</button>` : ''}</div>
     <h3>${esc(st.question)}</h3>
     ${st.photo_path && urls[st.photo_path] ? `<img src="${esc(urls[st.photo_path])}" alt="" loading="lazy">` : ''}
     ${st.answer ? `<p style="white-space:pre-wrap">${esc(st.answer)}</p>` : ''}
@@ -2104,20 +2271,17 @@ function storyCard(st, urls, del) {
 let storyFor = null, storyPick = null;
 async function renderStories() {
   if (!setting('stories_on') && !isAdmin()) { location.hash = '#/'; return; }
-  const rows = await q(sb.from('stories').select('*').order('created_at', { ascending: false }).limit(200));
+  const rows = await q(sb.from('stories').select('*').not('answered_at', 'is', null).order('answered_at', { ascending: false }).limit(200));
   const back = isParent() ? '#/' : isAdmin() ? '#/admin' : '#/';
   if (isParent()) {
-    const open = rows.filter(r => !r.answered_at && r.person === me.id);
-    const done = rows.filter(r => r.answered_at).slice(0, 30);
+    // Oma und Opa sehen keine Fragen, nur die festgehaltenen Erinnerungen
+    const done = rows.slice(0, 40);
     const urls = await storyMedia(done);
-    app().innerHTML = header('Geschichten', back) + `<main class="wrap" style="max-width:760px"><div class="stack">
-      <h1>Fragen der Enkel</h1>
-      ${open.length ? open.map(st => `<div class="card storyask"><small class="muted">${esc(name(st.asked_by))} fragt Sie:</small><h3>${esc(st.question)}</h3>
-        <div class="row"><button class="btn" data-story="${st.id}">${IC.mic} Antworten</button></div></div>`).join('') : `<div class="card empty">Im Moment ist keine Frage offen.</div>`}
-      ${done.length ? `<h2 style="margin-top:18px">Schon erzählt</h2>${done.map(st => storyCard(st, urls)).join('')}` : ''}
+    app().innerHTML = header('Erinnerungen', back) + `<main class="wrap" style="max-width:760px"><div class="stack">
+      <h1>Ihre Geschichten</h1>
+      ${done.length ? done.map(st => storyCard(st, urls)).join('') : `<div class="card empty">Noch keine Erinnerungen. Wenn Ihnen jemand eine Geschichte entlockt, erscheint sie hier.</div>`}
     </div></main>`;
     bindHeader();
-    app().onclick = e => { const b = e.target.closest('[data-story]'); if (b) storyAnswerDialog(open.find(x => x.id === +b.dataset.story)); };
     return;
   }
   const ps = parentsList();
@@ -2126,33 +2290,26 @@ async function renderStories() {
   if (!storyPick || !L.some(x => x.i === storyPick.i)) storyPick = L[Math.floor(Math.random() * L.length)] || null;
   const mine = rows.filter(r => r.asked_by === me.id).slice(0, 30);
   const cats = [...new Set(L.map(x => x.cat))];
-  app().innerHTML = header('Oma und Opa fragen', back) + `<main class="wrap" style="max-width:820px"><div class="stack">
-    <h1>Oma und Opa fragen</h1>
-    ${!setting('stories_on') ? `<div class="card forbox">Geschichten-Fragen sind ausgeschaltet. Einschalten unter Verwalten → Weitere Funktionen.</div>` : ''}
-    <p class="muted">Stell eine Frage. Oma oder Opa antworten mit Sprachnachricht, Text oder Foto. Die Antwort landet als Erinnerung auf der Fotowand.</p>
-    ${ps.length > 1 ? `<div class="chips">${ps.map(p => `<button class="chip" data-for="${p.id}" aria-pressed="${p.id === storyFor}">An ${esc(p.display_name)}</button>`).join('')}</div>` : ''}
-    ${storyPick ? `<div class="card storyask"><small class="muted">Vorschlag · ${esc(storyPick.cat)}</small><h3>${esc(storyPick.text)}</h3>
-      <div class="row"><button class="btn" data-ask="${esc(storyPick.i)}">Diese Frage stellen</button><button class="btn ghost" data-shuffle>${IC.repeat} Andere Frage</button></div></div>` : ''}
-    <form class="card row" id="sf"><input class="in-f grow" id="sq2" maxlength="300" placeholder="Eigene Frage, z. B. Wie war dein erstes Auto?" aria-label="Eigene Frage"><button class="btn">Fragen</button></form>
-    <details class="card"><summary><b>Alle Fragen (${L.length})</b></summary>
-      ${cats.map(c => `<h3 style="margin-top:14px">${esc(c)}</h3><div class="qlist">${L.filter(x => x.cat === c).map(x => `<button class="qbtn" data-ask="${esc(x.i)}">${esc(x.text)}</button>`).join('')}</div>`).join('')}</details>
-    ${mine.length ? `<h2 style="margin-top:10px">Deine Fragen</h2><div class="list">${mine.map(st => `<div class="card contact"><div class="grow"><b>${esc(st.question)}</b><br><small class="muted">an ${esc(name(st.person))} · ${st.answered_at ? 'beantwortet ' + esc(fmtDate(st.answered_at)) : 'wartet auf Antwort'}</small></div>
-      ${st.answered_at ? `<a class="btn sec small" href="#/fotos">Ansehen</a>` : `<button class="btn ghost small" data-sdel="${st.id}">Zurücknehmen</button>`}</div>`).join('')}</div>` : ''}
+  app().innerHTML = header('Geschichten sammeln', back) + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Geschichten sammeln</h1>
+    ${!setting('stories_on') ? `<div class="card forbox">Geschichten sind ausgeschaltet. Einschalten unter Verwalten → Weitere Funktionen.</div>` : ''}
+    <p class="muted">Frag Oma oder Opa beim nächsten Besuch oder am Telefon. Die Ideen unten helfen beim Erzählen. Danach hältst du die Antwort hier fest: als Aufnahme, Text oder Foto. Sie erscheint als Erinnerung auf der Fotowand.</p>
+    ${ps.length > 1 ? `<div class="chips">${ps.map(p => `<button class="chip" data-for="${p.id}" aria-pressed="${p.id === storyFor}">${esc(p.display_name)} erzählt</button>`).join('')}</div>` : ''}
+    ${storyPick ? `<div class="card storyask"><small class="muted">Gesprächsidee · ${esc(storyPick.cat)}</small><h3>${esc(storyPick.text)}</h3>
+      <div class="row"><button class="btn" data-rec="${esc(storyPick.i)}">${IC.mic} Antwort festhalten</button><button class="btn ghost" data-shuffle>${IC.repeat} Andere Idee</button></div></div>` : ''}
+    <button class="btn sec" data-rec="" style="align-self:flex-start">${IC.book} Eigene Frage festhalten</button>
+    <details class="card"><summary><b>Alle Gesprächsideen (${L.length})</b></summary>
+      ${cats.map(c => `<h3 style="margin-top:14px">${esc(c)}</h3><div class="qlist">${L.filter(x => x.cat === c).map(x => `<button class="qbtn" data-rec="${esc(x.i)}">${esc(x.text)}</button>`).join('')}</div>`).join('')}</details>
+    ${mine.length ? `<h2 style="margin-top:10px">Von dir festgehalten</h2><div class="list">${mine.map(st => `<div class="card contact"><div class="grow"><b>${esc(st.question)}</b><br><small class="muted">${esc(name(st.person))} · ${esc(fmtDate(st.answered_at))}</small></div>
+      <a class="btn sec small" href="#/fotos">Ansehen</a></div>`).join('')}</div>` : ''}
   </div></main>` + tabs(isAdmin() ? 'admin' : 'offen');
   bindHeader();
-  const send = async text => {
-    if (!storyFor) return toast('Es gibt noch keine Oma oder keinen Opa in der App.', true);
-    await q(sb.from('stories').insert({ question: text, person: storyFor }));
-    confetti(); toast(`Gefragt! ${name(storyFor)} bekommt Bescheid.`); storyPick = null; route(true);
-  };
-  $('#sf').onsubmit = async e => { e.preventDefault(); const v = $('#sq2').value.trim(); if (v.length < 3) return; try { await send(v); } catch (err) { fail(err); } };
   app().onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     try {
       if (b.dataset.for) { storyFor = b.dataset.for; return route(true); }
       if ('shuffle' in b.dataset) { const o = L.filter(x => x.i !== storyPick?.i); storyPick = o[Math.floor(Math.random() * o.length)] || storyPick; return route(true); }
-      if (b.dataset.ask) { const x = L.find(y => String(y.i) === b.dataset.ask); if (x) await send(x.text); return; }
-      if (b.dataset.sdel) { if (!(await ask('Frage zurücknehmen?', '', 'Zurücknehmen', 'Abbrechen'))) return; await q(sb.from('stories').delete().eq('id', +b.dataset.sdel)); return route(true); }
+      if ('rec' in b.dataset) { const x = L.find(y => String(y.i) === b.dataset.rec); return recordStoryDialog(x?.text || '', storyFor); }
     } catch (err) { fail(err); }
   };
 }
@@ -2160,13 +2317,13 @@ async function renderStories() {
 /* ---------- Belohnungen (Oma/Opa und Admin) ---------- */
 async function renderRewards() {
   if (!(isParent() || isAdmin())) { location.hash = '#/rangliste'; return; }
-  const [rows, claims] = await Promise.all([q(sb.from('rewards').select('*').order('sort').order('points')), q(sb.from('reward_claims').select('*').order('created_at', { ascending: false }).limit(30))]);
+  const [rows, gs, claims] = await Promise.all([q(sb.from('rewards').select('*').order('sort').order('points')), groups(), q(sb.from('reward_claims').select('*').order('created_at', { ascending: false }).limit(30))]);
   app().innerHTML = header('Belohnungen', isParent() ? '#/profil' : '#/admin/spiel') + `<main class="wrap" style="max-width:720px"><div class="stack">
     <div class="row between"><h1>Belohnungen</h1><button class="btn" data-new>Neue Belohnung</button></div>
     ${!setting('rewards_on') ? `<div class="card forbox">Belohnungen sind im Moment ausgeschaltet${isAdmin() ? ' (unter „Punkte und Belohnungen“)' : ''}.</div>` : ''}
     <p class="muted">Für gesammelte Punkte können sich die Enkel etwas aussuchen. Zum Vergleich: ein Einkauf bringt ${tileOf('einkauf')?.points ?? 30} Punkte, eine Fahrt ${tileOf('fahrt')?.points ?? 40} Punkte.</p>
     <div class="list">${rows.map(w => `<button class="card reward" data-edit="${w.id}" style="text-align:left;width:100%;${w.active ? '' : 'opacity:.5'}"><span class="ic">${IC.gift}</span>
-      <div class="grow"><b>${esc(w.title)}</b><br><small class="muted">${w.points} Punkte${w.active ? '' : ' · ausgeschaltet'}</small></div></button>`).join('') || '<div class="card empty">Noch keine Belohnungen.</div>'}</div>
+      <div class="grow"><b>${esc(w.title)}</b><br><small class="muted">${w.points} Punkte${w.adult_only ? ' · ab 18' : ''}${(w.target_groups || []).length ? ' · nur ' + esc(w.target_groups.map(id => gs.find(g => g.id === id)?.name).filter(Boolean).join(', ')) : ''}${w.active ? '' : ' · ausgeschaltet'}</small></div></button>`).join('') || '<div class="card empty">Noch keine Belohnungen.</div>'}</div>
     ${claims.length ? `<h2 style="margin-top:20px">Eingelöst</h2><div class="list">${claims.map(c => `<div class="card contact"><div class="grow"><b>${esc(name(c.profile_id))}: ${esc(c.title)}</b><br><small class="muted">${ago(c.created_at)} · ${c.status === 'angefragt' ? 'wartet' : c.status === 'eingeloest' ? 'eingelöst' : 'abgelehnt'}</small></div>
       ${c.status === 'angefragt' ? `<button class="btn ok small" data-claim="${c.id}" data-ok="1">Eingelöst</button><button class="btn ghost small" data-claim="${c.id}" data-ok="0">Ablehnen</button>` : ''}</div>`).join('')}</div>` : ''}
   </div></main>` + (isParent() ? '' : tabs('admin'));
@@ -2180,6 +2337,10 @@ async function renderRewards() {
       const d = dialog(`<form method="dialog"><div class="db"><h2>${w.id ? 'Belohnung ändern' : 'Neue Belohnung'}</h2>
         <label class="f" for="wt">Was gibt es?</label><input class="in-f" id="wt" required maxlength="80" value="${esc(w.title)}" placeholder="z. B. Pfannkuchen-Abend bei Oma">
         <label class="f" for="wp">Wie viele Punkte?</label><input class="in-f" id="wp" type="number" min="10" max="100000" step="10" required value="${w.points}">
+        <label class="f">Für wen?</label>
+        <p class="muted" style="margin:0 0 6px">Nichts angekreuzt = für alle Helfer.</p>
+        ${gs.map(g => `<label class="check"><input type="checkbox" name="wg" value="${g.id}" ${(w.target_groups || []).includes(g.id) ? 'checked' : ''}> ${g.kind === 'familie' ? 'Familie ' : ''}${esc(g.name)}</label>`).join('')}
+        <label class="check"><input type="checkbox" id="w18" ${w.adult_only ? 'checked' : ''}> Erst ab 18 Jahren (z. B. ein Bier)</label>
         <label class="check"><input type="checkbox" id="wa" ${w.active ? 'checked' : ''}> Eingeschaltet</label>
         ${w.id ? `<button type="button" class="btn red small" data-del style="margin-top:12px">Löschen</button>` : ''}</div>
         <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`);
@@ -2191,7 +2352,8 @@ async function renderRewards() {
       d.querySelector('form').addEventListener('submit', async ev => {
         if (ev.submitter?.value !== '1') return;
         ev.preventDefault();
-        const row = { title: d.querySelector('#wt').value.trim(), points: Math.max(10, +d.querySelector('#wp').value || 10), active: d.querySelector('#wa').checked };
+        const row = { title: d.querySelector('#wt').value.trim(), points: Math.max(10, +d.querySelector('#wp').value || 10), active: d.querySelector('#wa').checked,
+          target_groups: [...d.querySelectorAll('input[name=wg]:checked')].map(i => +i.value), adult_only: d.querySelector('#w18').checked };
         try { if (w.id) await q(sb.from('rewards').update(row).eq('id', w.id)); else await q(sb.from('rewards').insert(row)); d.close(); toast('Gespeichert.'); route(true); } catch (err) { fail(err); }
       });
     } catch (err) { fail(err); }
@@ -2589,6 +2751,9 @@ async function adminImages() {
 async function adminFeatures() {
   cache.settings = null; await settings();
   const sw = (k, l, sub) => `<label class="check"><input type="checkbox" data-set="${k}" ${setting(k) ? 'checked' : ''}> <span>${l}${sub ? `<br><small class="muted">${sub}</small>` : ''}</span></label>`;
+  const num = (k, l, d, min, max, unit, sub) => `<label class="f" for="n-${k}">${l}</label>
+      <div class="row"><input class="in-f" id="n-${k}" type="number" min="${min}" max="${max}" step="1" value="${+setting(k, d) || d}" style="width:110px"><span>${unit}</span><button class="btn sec small" data-num="${k}" data-min="${min}" data-max="${max}">Speichern</button></div>
+      ${sub ? `<small class="muted">${sub}</small>` : ''}`;
   const off = new Set(setting('story_off', []) || []);
   const extra = (setting('story_extra', []) || []).join('\n');
   app().innerHTML = header('Weitere Funktionen', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
@@ -2599,8 +2764,22 @@ async function adminFeatures() {
       <div class="row"><input class="in-f" id="tb" type="number" min="0" max="100" step="1" value="${+setting('thanks_bonus', 5) || 0}" style="width:110px"><button class="btn sec small" data-bonus>Speichern</button></div>
       <small class="muted">Einmal pro Aufgabe. 0 schaltet den Bonus aus. Es gilt die Enkelkinder-Regel unter „Punkte und Belohnungen“.</small>
     </div>
+    <div class="card stack"><h2>Alte Aufgaben automatisch beenden</h2>
+      ${num('expire_days', 'Tage nach der Fälligkeit', 3, 1, 60, 'Tage', 'Bei „Heute“, „Morgen“ und Datum zählt der Tag selbst, bei „Diese Woche“ der Sonntag (ab Freitag eingestellt: der Sonntag der Woche danach). Danach läuft eine Aufgabe ohne Punkte ab, der Auftraggeber bekommt Bescheid. Wer übernommen und nicht fertig gemeldet hat, wird vorher einmal erinnert.')}
+      ${num('expire_someday_days', 'Frist für „Irgendwann“', 30, 7, 365, 'Tage', 'Gezählt ab dem Einstellen. Eine Woche vorher bekommt der Auftraggeber eine Erinnerung.')}
+      ${sw('auto_confirm', 'Fertig gemeldet, aber nicht abgehakt: automatisch abhaken (mit Punkten)', 'Nach Ablauf der Frist, frühestens einen Tag nach der Fertig-Meldung. Ausgeschaltet bleibt die Aufgabe offen, bis jemand abhakt.')}
+      <small class="muted">Abgelaufene Aufgaben bleiben unter „Alle Anfragen“ sichtbar.</small>
+    </div>
+    <div class="card stack"><h2>Zeit-Zeile an den Aufgaben</h2>
+      <small class="muted">Die kleine graue Zeile „Eingestellt … von … · übernommen … von …“.</small>
+      ${sw('stamp_helpers', 'Bei den Helfern zeigen')}
+      ${sw('stamp_parents', 'Bei Oma und Opa zeigen')}
+    </div>
+    <div class="card stack"><h2>Stempelkarte</h2>
+      ${num('monthly_goal', 'Monatsziel für den Stempel', 3, 1, 50, 'erledigte Aufgaben', 'Wer im Monat so viele Aufgaben erledigt, bekommt einen Stempel auf seiner Jahres-Stempelkarte (12 Felder).')}
+    </div>
     <div class="card stack">
-      ${sw('stories_on', 'Geschichten-Fragen', 'Enkel stellen Oma und Opa Fragen. Oma und Opa sehen nur die Fragen, die ihnen jemand gestellt hat. Die Antworten erscheinen als Erinnerungen auf der Fotowand. Ausgeschaltet verschwinden alle offenen Fragen bei Oma und Opa.')}
+      ${sw('stories_on', 'Geschichten sammeln', 'Helfer und Enkel fragen Oma und Opa persönlich (beim Besuch oder am Telefon). Der Katalog liefert Ideen für Gesprächsthemen. Die Antwort hält der Helfer als Sprachaufnahme, Text oder Foto fest, sie erscheint als Erinnerung auf der Fotowand. Oma und Opa sehen in der App keine Fragen.')}
       <a class="btn ghost small" href="#/geschichten" style="align-self:flex-start">${IC.chat} Ansehen</a>
       <h3 style="margin-top:8px">Fragenkatalog (${STORY_Q.length - off.size} von ${STORY_Q.length} eingeschaltet)</h3>
       ${STORY_CATS.map(([c]) => { const qs = STORY_Q.filter(x => x.cat === c); return `<details><summary><b>${esc(c)}</b> <small class="muted">${qs.filter(x => !off.has(x.i)).length} von ${qs.length}</small></summary>
@@ -2625,9 +2804,87 @@ async function adminFeatures() {
   app().onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     try {
+      if (b.dataset.num) { const v = Math.max(+b.dataset.min, Math.min(+b.dataset.max, Math.round(+$('#n-' + b.dataset.num).value || 0))); $('#n-' + b.dataset.num).value = v; await save(b.dataset.num, v); toast('Gespeichert.'); }
       if ('bonus' in b.dataset) { await save('thanks_bonus', Math.max(0, Math.min(100, Math.round(+$('#tb').value || 0)))); toast('Gespeichert.'); }
       if ('extra' in b.dataset) { await save('story_extra', $('#sx').value.split('\n').map(x => x.trim()).filter(x => x.length >= 3).slice(0, 200)); toast('Gespeichert.'); }
     } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Admin: Zurücksetzen (z. B. nach dem Testbetrieb) ---------- */
+const RESET_PARTS = [
+  ['aufgaben', 'Aufgaben, Einkäufe und Nachrichten', 'inkl. Sprachnachrichten und Kassenbons'],
+  ['punkte', 'Punkte, Sammelkarten und eingelöste Belohnungen', 'Rangliste, Abzeichen und Stempel beginnen neu'],
+  ['fotos', 'Fotos und Erinnerungen', 'Fotowand und festgehaltene Geschichten'],
+  ['checkins', 'Check-ins und Medikamenten-Haken', '']
+];
+let resetBackupDone = false;
+async function adminReset() {
+  const months = lastMonths(12).map(m => m.slice(0, 7));
+  app().innerHTML = header('Zurücksetzen', '#/admin') + `<main class="wrap" style="max-width:760px"><div class="stack">
+    <h1>Zurücksetzen</h1>
+    <p class="muted">Zum Beispiel, wenn der Testbetrieb vorbei ist. Benutzer, Familien und Gruppen, Produkte, Kacheln, Einstellungen, Telefonnummern, Dokumente und der Abfallkalender bleiben immer erhalten.</p>
+    <div class="card stack"><h2>1. Sicherung herunterladen</h2>
+      <p class="muted">Eine Datei mit allen Daten, die gelöscht werden könnten (ohne Bilder und Tonaufnahmen). Bitte gut aufheben.</p>
+      <button class="btn sec" data-backup style="align-self:flex-start">${IC.doc} Sicherung herunterladen</button>
+      ${resetBackupDone ? `<span class="pill ok" style="align-self:flex-start">${IC.tick} Sicherung erstellt</span>` : ''}</div>
+    <div class="card stack"><h2>2. Was soll gelöscht werden?</h2>
+      ${RESET_PARTS.map(([k, l, sub]) => `<label class="check"><input type="checkbox" name="part" value="${k}"> <span>${l}${sub ? `<br><small class="muted">${sub}</small>` : ''}</span></label>`).join('')}
+      <label class="f">Zeitraum</label>
+      <div class="chips" data-group="span"><button type="button" class="chip" data-v="all" aria-pressed="true">Alles</button><button type="button" class="chip" data-v="months" aria-pressed="false">Nur bestimmte Monate</button></div>
+      <div id="rmonths" style="display:none">${months.map(m => `<label class="check"><input type="checkbox" name="month" value="${m}"> ${esc(monthName(m + '-01'))}</label>`).join('')}</div></div>
+    <div class="card stack"><h2>3. Bestätigen</h2>
+      <p>Das kann <b>nicht rückgängig</b> gemacht werden. Bitte zur Sicherheit <b>LÖSCHEN</b> eintippen.</p>
+      <input class="in-f" id="rconf" autocomplete="off" autocapitalize="characters" placeholder="LÖSCHEN" style="max-width:240px">
+      <button class="btn red" data-reset style="align-self:flex-start" ${resetBackupDone ? '' : 'disabled'}>${IC.trash} Jetzt löschen</button>
+      ${resetBackupDone ? '' : '<small class="muted">Der Knopf wird aktiv, sobald die Sicherung heruntergeladen ist.</small>'}</div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  bindChips(app());
+  const spanVal = () => chipVal(app(), 'span') || 'all';
+  app().querySelector('[data-group=span]').addEventListener('click', () => setTimeout(() => { $('#rmonths').style.display = spanVal() === 'months' ? '' : 'none'; }));
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if ('backup' in b.dataset) {
+        b.disabled = true;
+        const T = ['requests', 'shopping_items', 'comments', 'points_log', 'card_drops', 'reward_claims', 'photos', 'stories', 'checkins', 'med_log', 'profiles', 'groups', 'profile_groups', 'rewards', 'appointments'];
+        const data = { erstellt: new Date().toISOString(), version: 6 };
+        for (const t of T) data[t] = await q(sb.from(t).select('*').limit(10000));
+        const file = new File([JSON.stringify(data, null, 1)], `butler-sicherung-${todayKey()}.json`, { type: 'application/json' });
+        if (isIOS() && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Butler-Sicherung' }).catch(err => { if (err?.name !== 'AbortError') throw err; });
+        else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
+        resetBackupDone = true; toast('Sicherung erstellt.'); return route(true);
+      }
+      if ('reset' in b.dataset) {
+        const parts = [...app().querySelectorAll('input[name=part]:checked')].map(i => i.value);
+        const ms = spanVal() === 'months' ? [...app().querySelectorAll('input[name=month]:checked')].map(i => i.value) : [];
+        if (!parts.length) return toast('Bitte auswählen, was gelöscht werden soll.', true);
+        if (spanVal() === 'months' && !ms.length) return toast('Bitte mindestens einen Monat auswählen.', true);
+        if ($('#rconf').value.trim().toUpperCase() !== 'LÖSCHEN') return toast('Bitte LÖSCHEN eintippen.', true);
+        if (!(await ask('Wirklich löschen?', `${parts.map(p => RESET_PARTS.find(x => x[0] === p)[1]).join(', ')} – ${ms.length ? ms.map(m => monthName(m + '-01')).join(', ') : 'alles'}. Das kann nicht rückgängig gemacht werden.`, 'Endgültig löschen', 'Abbrechen', true))) return;
+        b.disabled = true;
+        // Dateien (Fotos, Tonaufnahmen, Kassenbons) merken, damit sie danach auch aus dem Speicher verschwinden
+        const inSpan = d => !ms.length || ms.includes(dayKey(d).slice(0, 7));
+        const files = [];
+        if (parts.includes('aufgaben')) {
+          const rs = (await q(sb.from('requests').select('id,created_at,audio_path,receipt_path').limit(10000))).filter(r => inSpan(r.created_at));
+          files.push(...rs.flatMap(r => [r.audio_path, r.receipt_path]));
+          const ids = new Set(rs.map(r => r.id));
+          files.push(...(await q(sb.from('comments').select('request_id,audio_path').not('audio_path', 'is', null).limit(10000))).filter(c => ids.has(c.request_id)).map(c => c.audio_path));
+        }
+        if (parts.includes('fotos')) {
+          files.push(...(await q(sb.from('photos').select('path,created_at').limit(10000))).filter(r => inSpan(r.created_at)).map(r => r.path));
+          files.push(...(await q(sb.from('stories').select('audio_path,photo_path,created_at').limit(10000))).filter(r => inSpan(r.created_at)).flatMap(r => [r.audio_path, r.photo_path]));
+        }
+        const res = await rpc('admin_reset', { p_months: ms, p_parts: parts });
+        const paths = files.filter(Boolean);
+        for (let i = 0; i < paths.length; i += 100) await sb.storage.from('butler').remove(paths.slice(i, i + 100)).catch(() => { });
+        resetBackupDone = false;
+        toast(`Gelöscht: ${Object.entries(res || {}).map(([k, n]) => `${n} ${{ aufgaben: 'Aufgaben', punkte: 'Punkte-Einträge', fotos: 'Fotos', checkins: 'Check-ins' }[k] || k}`).join(', ') || 'nichts'}.`);
+        location.hash = '#/admin';
+      }
+    } catch (err) { fail(err); b.disabled = false; }
   };
 }
 

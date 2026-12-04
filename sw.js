@@ -1,5 +1,5 @@
 /* Butler – Service Worker: Benachrichtigungen und schneller Start */
-const CACHE = 'butler-v5-1';
+const CACHE = 'butler-v6';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'art.js', 'fragen.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', e => {
@@ -24,9 +24,12 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   let d = {};
   try { d = e.data.json(); } catch { d = { title: 'Butler', body: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Butler', {
+  // Zahl am App-Symbol (was auf diese Person wartet)
+  const setBadge = typeof d.badge === 'number' && self.navigator && 'setAppBadge' in self.navigator
+    ? (d.badge > 0 ? self.navigator.setAppBadge(d.badge) : self.navigator.clearAppBadge()).catch(() => { }) : Promise.resolve();
+  e.waitUntil(Promise.all([setBadge, self.registration.showNotification(d.title || 'Butler', {
     body: d.body || '', icon: 'icon-192.png', badge: 'icon-192.png', tag: d.tag, data: { url: d.url || './' }
-  }));
+  })]));
 });
 self.addEventListener('notificationclick', e => {
   e.notification.close();
