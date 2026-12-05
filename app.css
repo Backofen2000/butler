@@ -420,3 +420,124 @@ dialog.zoomd::backdrop{background:rgb(7 20 40/.7)}
 @keyframes cardpop{0%{transform:scale(.3) rotateY(180deg);opacity:0}60%{opacity:1}100%{transform:scale(1) rotateY(0)}}
 @keyframes fadein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.cd.zoomcard,.zoomtxt,.hearts svg{animation:none}}
+
+/* ===================== Version 7 ===================== */
+.infos.one{grid-template-columns:1fr}
+/* Was steht heute an? */
+.todayline{margin-bottom:18px;border-left:6px solid var(--sig)}
+.todayline h2{display:flex;gap:10px;align-items:center;margin-bottom:8px}
+.todayline h2 svg{width:28px;height:28px;color:var(--sig)}
+.todayline ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.todayline li{display:flex;gap:12px;align-items:flex-start;font-size:1.05em}
+.todayline li svg{width:24px;height:24px;flex:none;color:var(--brand);margin-top:2px}
+/* Einladungen */
+.invcard{--ia:#FFF4E0;--ib:#FFE1EC;--ik:#B4532A;position:relative;border-radius:22px;padding:22px 22px 18px;background:linear-gradient(135deg,var(--ia),var(--ib));color:#3B2416;text-align:center;box-shadow:var(--shadow);overflow:hidden;border:2px dashed color-mix(in srgb,var(--ik) 35%,transparent)}
+.invcard::before,.invcard::after{content:"";position:absolute;width:120px;height:120px;border-radius:50%;background:rgb(255 255 255/.35)}
+.invcard::before{left:-40px;top:-50px}.invcard::after{right:-46px;bottom:-60px}
+.invcard>*{position:relative}
+.invcard .invhead{display:flex;flex-direction:column;align-items:center;gap:2px}
+.invcard .invemo{font-size:54px;line-height:1.1;animation:bob 3s ease-in-out infinite}
+.invcard small{text-transform:uppercase;letter-spacing:.18em;font-weight:700;color:var(--ik);font-size:.75em}
+.invcard h2{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-size:1.6em;margin:6px 0 4px;color:#3B2416}
+.invcard.big h2{font-size:2em}
+.invcard .invwhen{font-size:1.1em}
+.invcard .invnote{font-style:italic;white-space:pre-wrap}
+.invcard .invfrom{color:var(--ik);font-weight:600;margin-top:8px}
+.invcard .invfrom small{text-transform:none;letter-spacing:0;font-weight:400}
+.th-kuchen{--ia:#FFF0F5;--ib:#FFE3C9;--ik:#B2456E}
+.th-geburtstag{--ia:#FFF7D6;--ib:#E8E0FF;--ik:#7048B6}
+.th-feier{--ia:#E9F7FF;--ib:#FFF0D9;--ik:#0B6FA8}
+.th-grillen{--ia:#FFF1E2;--ib:#FFE0D2;--ik:#B5471B}
+.th-essen{--ia:#EFF8EC;--ib:#FFF6DF;--ik:#3C7A2E}
+.invcard.plain{--ia:#F4F7FA;--ib:#E9EEF4;--ik:#0B3B6F;border-style:solid}
+.invcard.plain .invemo{animation:none}
+@keyframes bob{50%{transform:translateY(-5px) rotate(-4deg)}}
+.invmini{padding:12px}
+.invmini .invlink{display:block;text-decoration:none;color:inherit}
+.invmini .invcard{padding:14px;box-shadow:none}
+.invmini .invcard .invemo{font-size:40px}
+.invmini .invcard h2{font-size:1.3em}
+.invreply{display:flex;flex-direction:column;gap:10px;align-items:flex-start;margin-top:12px}
+.invrow{display:flex;gap:14px;align-items:center;color:inherit;text-decoration:none}
+.invrow .invemo{font-size:40px;line-height:1;flex:none}
+.invsum{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.avas{display:inline-flex}.avas .ava{margin-left:-6px;border:2px solid var(--card)}
+.invp{display:flex;gap:12px;align-items:center;padding:6px 0}
+.chips.themes .chip span{font-size:1.25em}
+/* Meine Termine */
+.mytermin .tbig{font-family:"Space Grotesk",sans-serif;font-size:1.7em;font-weight:700;color:var(--brand);min-width:3.2em}
+/* Radio */
+.radiogrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+.station{border:2px solid var(--line);background:var(--card);border-radius:20px;padding:18px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;box-shadow:var(--shadow);min-height:180px}
+.station b{font-family:"Space Grotesk",sans-serif;font-size:1.25em}
+.station small{color:var(--muted);display:flex;gap:6px;align-items:center}
+.station.on{border-color:var(--ok);background:var(--okbg)}
+.sic{width:84px;height:84px;border-radius:20px;background:var(--tint);color:var(--brand);display:grid;place-items:center;overflow:hidden;flex:none}
+.sic svg{width:44px;height:44px}.sic img{width:100%;height:100%;object-fit:cover}
+.strow .sic{width:48px;height:48px;border-radius:12px}.strow .sic svg{width:28px;height:28px}
+.eq{display:inline-flex;gap:3px;align-items:flex-end;height:16px}
+.eq i{width:4px;background:var(--ok);border-radius:2px;animation:eq 1s ease-in-out infinite}
+.eq i:nth-child(2){animation-delay:.25s}.eq i:nth-child(3){animation-delay:.5s}
+@keyframes eq{0%,100%{height:4px}50%{height:16px}}
+#radiobar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom));z-index:40;display:flex;gap:12px;align-items:center;background:var(--deep);color:#fff;border-radius:999px;padding:8px 8px 8px 18px;box-shadow:0 8px 24px rgb(0 0 0/.25);width:min(440px,calc(100vw - 24px))}
+body.big #radiobar{bottom:calc(16px + env(safe-area-inset-bottom))}
+#radiobar .eq i{background:#7CE0A8}
+/* Regenradar */
+.radar{position:relative;height:min(62vh,460px);border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:#e8eef3}
+.radar img{position:absolute;width:256px;height:256px;max-width:none;user-select:none;pointer-events:none}
+.rlayer,.rframe,.rmap{position:absolute;inset:0}
+.rframe{transition:opacity .25s;opacity:.0}
+.rframe img{opacity:.8}
+.rdot{position:absolute;left:50%;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:#E5484D;border:3px solid #fff;box-shadow:0 0 0 2px #E5484D66;z-index:2;animation:pulse 2s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 10px #E5484D00}}
+.rtime{position:absolute;right:10px;top:10px;z-index:2;background:rgb(255 255 255/.9);color:#0E1B2C;border-radius:999px;padding:4px 12px;font-weight:700}
+.raintext{display:flex;gap:14px;align-items:center;font-size:1.1em}
+.raintext .rbig{font-size:40px;line-height:1}
+.raintext.dry{background:var(--okbg);border-color:transparent}
+.raintext.soon{background:var(--warnbg);border-color:transparent}
+.raintext.rain{background:var(--tint);border-color:transparent}
+/* Große Wetterkarte */
+.wxbig{--wxcloud:light-dark(#FFFFFF,#C9D6E6);--wxcloud2:light-dark(#DCE5EF,#8FA3BC);--wxcloudline:light-dark(#9AB0C8,#5E7591);margin-bottom:16px;padding:20px;background:linear-gradient(160deg,light-dark(#EAF6FB,#10263F),light-dark(#FFFFFF,#0F1E33) 70%)}
+.wxtop{display:flex;gap:16px;align-items:center;justify-content:space-around;flex-wrap:wrap}
+.wxbigic svg{width:132px;height:132px}
+.wxclockbox{text-align:center}
+.wxnowline{display:flex;justify-content:space-between;gap:24px;font-size:1.1em;color:var(--muted)}
+.wxclock{font-family:"Space Grotesk",sans-serif;font-size:4.4em;font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--brand);font-variant-numeric:tabular-nums}
+.big .wxclock{font-size:5em}
+.wxdate{display:flex;gap:8px;align-items:center;justify-content:center;font-size:1.1em}
+.wxdate svg{width:20px;height:20px}
+.wxhours{display:flex;gap:4px;overflow-x:auto;margin:16px -4px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);scrollbar-width:none}
+.wxh{flex:1 0 64px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.wxh small{color:var(--muted)}.wxh b{font-weight:600}
+.wxdaylist{display:grid;gap:8px;margin-top:12px}
+.wxd{display:grid;grid-template-columns:3.6em 34px 3.4em 1fr 3.4em;gap:10px;align-items:center}
+.wxdn{font-weight:600}.wxmin{text-align:right;color:var(--muted)}.wxmax{font-weight:600}
+.wxbar{position:relative;height:14px;border-radius:999px;background:var(--alt)}
+.wxbar i{position:absolute;top:0;bottom:0;border-radius:999px;min-width:14px}
+.wxbar em{position:absolute;top:50%;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;border:3px solid var(--brand);background:rgb(255 255 255/.6)}
+.wxplace{display:block;text-align:right;margin-top:6px}
+.wxi .a-rays{animation:spin 16s linear infinite}
+.wxi .a-sun{animation:glow 3s ease-in-out infinite}
+.wxi .a-drift{animation:drift 6s ease-in-out infinite}
+.wxi .a-drift2{animation:drift 8s ease-in-out infinite reverse;opacity:.9}
+.wxi .a-rain line{animation:fall 1s linear infinite}
+.wxi .a-snow circle{animation:snow 2s linear infinite}
+.wxi .a-fog line{animation:drift 4s ease-in-out infinite}
+.wxi .a-flash{animation:flash 3s infinite}
+.wxi .a-float{animation:drift 7s ease-in-out infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes glow{50%{opacity:.85}}
+@keyframes drift{50%{transform:translateX(6px)}}
+@keyframes fall{0%{transform:translateY(-6px);opacity:0}30%{opacity:1}100%{transform:translateY(10px);opacity:0}}
+@keyframes snow{0%{transform:translate(0,-6px);opacity:0}30%{opacity:1}100%{transform:translate(3px,12px);opacity:0}}
+@keyframes flash{0%,88%,100%{opacity:.2}90%,94%{opacity:1}}
+@media (max-width:560px){.wxclock{font-size:3.4em}.big .wxclock{font-size:3.8em}.wxbigic svg{width:100px;height:100px}.wxd{grid-template-columns:3em 30px 3em 1fr 3em;gap:6px}}
+/* Admin: Namen-Tabelle, Mitteilungstexte */
+.ntable{width:100%;border-collapse:collapse}
+.ntable th,.ntable td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.ntable .in-f{min-width:120px}
+.ptxt label.f{display:flex;gap:8px;align-items:center}
+.ptxt label.f svg{width:22px;height:22px}
+@media (prefers-reduced-motion:reduce){.wxi *,.invcard .invemo,.eq i,.rdot{animation:none!important}}
+h1>svg,h2>svg{display:inline-block;width:1em;height:1em;vertical-align:-.12em}
+.radar img{color:transparent}

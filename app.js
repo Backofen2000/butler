@@ -57,7 +57,7 @@ function client(username) {
 const accounts = () => store.get(ACC_KEY, []);
 let sb = null;      // aktiver Zugang
 let me = null;      // aktives Profil
-const cache = { products: null, people: null, groups: null, tiles: null, settings: null };
+const cache = { products: null, people: null, groups: null, tiles: null, settings: null, names: null, members: null };
 
 /* ---------- Kleine Helfer ---------- */
 function toast(msg, err) {
@@ -133,7 +133,20 @@ function greeting() {
   const h = new Date().getHours();
   return h < 11 ? 'Guten Morgen' : h < 18 ? 'Guten Tag' : 'Guten Abend';
 }
-const name = id => cache.people?.[id]?.display_name || 'Jemand';
+// Version 7: Oma/Opa heißen je nach Betrachter anders (Kinder: Mama/Papa, Enkel: Oma/Opa …)
+function name(id) {
+  const p = cache.people?.[id];
+  if (!p) return 'Jemand';
+  return p.role === 'eltern' && me && me.role !== 'eltern' ? seniorName(id) : p.display_name;
+}
+function seniorName(id, viewer = me?.id, vGroups = myGroupIds) {
+  const N = cache.names || [], p = cache.people?.[id];
+  const own = N.find(n => n.senior === id && n.person === viewer);
+  if (own) return own.name;
+  const gs = (cache.groups || []).filter(g => (vGroups || []).includes(g.id)).sort((a, b) => (a.kind === 'familie') - (b.kind === 'familie') || a.name.localeCompare(b.name));
+  for (const g of gs) { const n = N.find(x => x.senior === id && x.group_id === g.id); if (n) return n.name; }
+  return p?.display_name || 'Jemand';
+}
 const isParent = () => me?.role === 'eltern';
 const isAdmin = () => me?.role === 'admin';
 
@@ -410,8 +423,12 @@ function splash() {
 let myGroupIds = null;
 async function loadTargets() {
   await groups();
-  if (!myGroupIds) myGroupIds = (await q(sb.from('profile_groups').select('group_id').eq('profile_id', me.id))).map(x => x.group_id);
+  if (!cache.members) cache.members = await q(sb.from('profile_groups').select('group_id,profile_id'));
+  if (!myGroupIds) myGroupIds = cache.members.filter(x => x.profile_id === me.id).map(x => x.group_id);
+  if (!cache.names) cache.names = await q(sb.from('senior_names').select('*')).catch(() => []);
 }
+// Gruppen ohne (aktive) Helfer tauchen in der App nicht auf – nur im Admin
+const groupFilled = g => (cache.members || []).some(m => m.group_id === g.id && cache.people?.[m.profile_id]?.active && cache.people[m.profile_id].role !== 'eltern');
 function isForMe(r) {
   if (!r.target_group && !r.target_person) return true;
   if (isAdmin()) return true;
@@ -422,9 +439,9 @@ function targetName(r) {
   if (r.target_group) { const g = (cache.groups || []).find(x => x.id === r.target_group); return g ? (g.kind === 'familie' ? 'Familie ' : '') + g.name : 'eine Gruppe'; }
   return '';
 }
-function targetField(r = {}) {
+function targetField(r = {}, all) {
   const cur = r.target_person ? 'p:' + r.target_person : r.target_group ? 'g:' + r.target_group : '';
-  const gs = cache.groups || [];
+  const gs = (cache.groups || []).filter(g => all || groupFilled(g) || 'g:' + g.id === cur);
   const ppl = Object.values(cache.people || {}).filter(p => p.active && p.role !== 'eltern').sort((a, b) => a.display_name.localeCompare(b.display_name));
   const opt = (v, l) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
   return `<label class="f" for="tg">An wen?</label><select class="in-f" id="tg">${opt('', 'Alle Helfer')}
@@ -474,7 +491,7 @@ async function activate(username) {
   if (!prof || !prof.active) { toast('Dieses Konto ist gesperrt.', true); await sb.auth.signOut(); removeAccount(username); return false; }
   me = prof;
   store.set(ACTIVE_KEY, username);
-  cache.products = cache.people = cache.groups = cache.tiles = cache.settings = null;
+  cache.products = cache.people = cache.groups = cache.tiles = cache.settings = cache.names = cache.members = null;
   myGroupIds = null;
   document.body.classList.toggle('big', isParent());
   applyFont();
@@ -522,6 +539,8 @@ function listen() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'checkins' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'reward_claims' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'invitations' }, softRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'invitation_replies' }, softRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tiles' }, () => { cache.tiles = null; softRefresh(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'requests' }, soundFor)
     .subscribe();
@@ -612,6 +631,11 @@ async function route(soft, keepY) {
     else if (page === 'termine') await renderAppointments();
     else if (page === 'termin') await renderNewAppointment(arg);
     else if (page === 'geschichten') await renderStories(arg);
+    else if (page === 'einladen') await renderInviteNew(arg);
+    else if (page === 'einladung') await renderInvite(+arg);
+    else if (page === 'meinetermine') await renderMyAppointments();
+    else if (page === 'radio') await renderRadio();
+    else if (page === 'regenradar') await renderRadar();
     else if (isParent()) await renderParentHome();
     else await renderHelper('offen');
   } catch (e) { fail(e); }
@@ -707,19 +731,23 @@ function reqCard(r, opts = {}) {
 async function renderParentHome(all) {
   const T = cache.tiles.filter(t => tileVisible(t));
   const has = k => T.some(t => t.kind === k);
-  const [reqs, meds, appts, claims, checked, waste, photo] = await Promise.all([
+  const [reqs, meds, appts, claims, checked, waste, photo, invs] = await Promise.all([
     myRequests(all), has('medikamente') ? todaysMeds(me.id) : [], has('termine') ? upcomingAppointments(3) : [],
     setting('rewards_on') ? q(sb.from('reward_claims').select('*').eq('status', 'angefragt').order('created_at')) : [],
     has('checkin') ? q(sb.from('checkins').select('day').eq('profile_id', me.id).eq('day', todayKey())) : [],
-    has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null]);
+    has('abfall') ? nextWaste(2) : [], has('fotos') ? latestPhoto() : null, tileOf('einladung')?.active ? upcomingInvites().catch(() => []) : []]);
+  const myInvs = invs.filter(i => parentsList().some(p => p.id === i.host));
+  const today = setting('today_line', false) ? await todayLine(meds, invs).catch(e => (console.warn(e), '')) : '';
   const sos = reqs.find(r => r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status));
   const toConfirm = reqs.filter(r => r.status === 'gemeldet');
   const rest = reqs.filter(r => r.status !== 'gemeldet');
   const wx = T.find(t => t.kind === 'wetter');
-  const grid = T.filter(t => ['anfrage', 'einkauf', 'termine', 'abfall', 'nummern', 'dokumente', 'fotos'].includes(t.kind));
+  const grid = T.filter(t => ['anfrage', 'einkauf', 'termine', 'abfall', 'nummern', 'dokumente', 'fotos', 'einladung', 'meinetermine', 'radio', 'regenradar'].includes(t.kind));
+  const bigWx = wx?.fields?.style === 'gross';
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig">${BUTLER}</span><div><h1>${greeting()}, ${esc(me.display_name)}.</h1><p class="muted">Womit darf ich Ihnen helfen?</p></div></div>
     ${installHint()}
+    ${today}
     ${has('notfall') ? (sos ? `<a class="sos" href="#/notfall/${sos.id}">${IC.notfall}<span><b>Notfall gemeldet</b><small>${sos.assignee ? esc(name(sos.assignee)) + ' kommt' : 'Ihre Familie ist alarmiert'}</small></span></a>`
       : `<button class="sos" data-act="sos">${IC.notfall}<span><b>Notfall</b><small>Sofort die Familie rufen</small></span></button>`) : ''}
     ${has('checkin') ? (checked.length ? `<div class="card okline">${IC.tick} Heute schon gemeldet: Ihnen geht es gut. Danke!</div>`
@@ -729,9 +757,11 @@ async function renderParentHome(all) {
       <div class="row"><button class="btn ok" data-confirm="${r.id}">${IC.tick} Ja, erledigt</button><a class="btn ghost" href="#/aufgabe/${r.id}">Ansehen</a></div></div>`).join('')}</div>` : ''}
     ${claims.map(c => `<div class="card confirm" style="margin-bottom:14px"><div class="row"><span class="ic">${IC.gift}</span><div class="grow"><h3>${esc(name(c.profile_id))} möchte einlösen</h3><p>${esc(c.title)}</p></div></div>
       <div class="row"><button class="btn ok" data-claim="${c.id}" data-ok="1">Ja, eingelöst</button><button class="btn ghost" data-claim="${c.id}" data-ok="0">Nein</button></div></div>`).join('')}
-    ${wx || waste.length ? `<div class="infos">${wx ? `<div class="card wx" id="wx" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
+    ${bigWx ? `<div class="card wxbig" id="wxbig" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
+    ${(wx && !bigWx) || waste.length ? `<div class="infos ${bigWx || !wx ? 'one' : ''}">${wx && !bigWx ? `<div class="card wx" id="wx" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
       ${waste.length ? `<a class="card wastecard" href="#/abfall">${IC.trash}<div><b>${esc(fmtDay(waste[0].day + 'T12:00'))}</b><div class="bins">${waste[0].bins.map(b => `<span class="bin" style="--c:${esc(b.color)}">${esc(b.name)}</span>`).join('')}</div></div></a>` : ''}</div>` : ''}
     ${has('medikamente') ? medCard(meds) : ''}
+    ${parentInvites(myInvs)}
     <div class="tiles">${grid.map(t => tileLink(t)).join('')}</div>
     ${photo ? `<div class="row between" style="margin:28px 0 12px"><h2>Neu auf der Fotowand</h2><a class="btn ghost small" href="#/fotos">Alle Fotos</a></div>
       <a class="card photocard" href="#/fotos"><img src="${esc(photo.url)}" alt=""><span>${esc(photo.caption || '')}<small class="muted"> · ${esc(name(photo.created_by))}, ${ago(photo.created_at)}</small></span></a>` : ''}
@@ -742,7 +772,7 @@ async function renderParentHome(all) {
     <div class="list">${rest.length ? rest.map(r => remindable(r) ? `<div class="reqwrap">${reqCard(r)}${remindBtn(r)}</div>` : reqCard(r)).join('') : `<div class="card empty">Im Moment ist nichts offen.</div>`}</div>
   </main>`;
   bindHeader();
-  if (wx) loadWeather($('#wx'));
+  if (wx) bigWx ? loadWeatherBig($('#wxbig')) : loadWeather($('#wx'));
   app().onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     try {
@@ -765,7 +795,8 @@ const remindBtn = r => r.nudged_at && Date.now() - new Date(r.nudged_at) < 4 * 3
   : `<button class="btn ghost small remindline" data-remind="${r.id}">${IC.bell} ${r.assignee ? esc(name(r.assignee)) + ' erinnern' : 'Helfer erinnern'}</button>`;
 function tileLink(t, forId) {
   const f = forId ? '/' + forId : '';
-  const href = { anfrage: '#/neu/' + t.key + f, einkauf: '#/einkauf' + f, termine: forId ? '#/termin/' + forId : '#/termine', abfall: '#/abfall', nummern: '#/nummern', dokumente: '#/dokumente', fotos: '#/fotos' }[t.kind] || '#/';
+  const href = { anfrage: '#/neu/' + t.key + f, einkauf: '#/einkauf' + f, termine: forId ? '#/termin/' + forId : '#/termine', abfall: '#/abfall', nummern: '#/nummern', dokumente: '#/dokumente', fotos: '#/fotos',
+    einladung: '#/einladen' + f, meinetermine: '#/meinetermine', radio: '#/radio', regenradar: '#/regenradar' }[t.kind] || '#/';
   return `<a class="tile ${t.kind === 'einkauf' ? 'main' : ''}" href="${href}"><span class="ic">${tileImg(t) || IC[t.icon] || IC.sonst}</span><b>${esc(t.title)}</b><span>${esc(t.subtitle)}</span></a>`;
 }
 const tileImg = t => typeof t?.fields?.img === 'string' && /^data:image\//.test(t.fields.img) ? `<img class="timg" src="${esc(t.fields.img)}" alt="">` : '';
@@ -901,7 +932,7 @@ async function renderNew(type, forId) {
   const sub = Array.isArray(F.sub) ? F.sub.filter(Boolean) : [];
   app().innerHTML = header(t.title, forId ? '#/auftrag/' + forId : '#/') + `<main class="wrap" style="max-width:720px"><form class="card" id="nf">
     <div class="row"><span class="tile" style="min-height:0;padding:0;border:0;box-shadow:none"><span class="ic">${IC[t.icon] || IC.sonst}</span></span><div><h1>${esc(t.title)}</h1><p class="muted">${esc(t.subtitle)}</p></div></div>
-    ${forP ? `<div class="forbox">Auftrag für <b>${esc(forP.display_name)}</b>, zum Beispiel nach einem Anruf. ${esc(forP.display_name)} bekommt Bescheid und kann ihn später abhaken.</div>` : ''}
+    ${forP ? `<div class="forbox">Auftrag für <b>${esc(name(forP.id))}</b>, zum Beispiel nach einem Anruf. ${esc(name(forP.id))} bekommt Bescheid und kann ihn später abhaken.</div>` : ''}
     ${sub.length ? `<label class="f">Worum geht es?</label><div class="chips" data-group="sub">${sub.map(s => `<button type="button" class="chip" data-v="${esc(s)}" aria-pressed="false">${esc(s)}</button>`).join('')}</div>` : ''}
     ${F.text !== false ? `<label class="f" for="nt">${esc(F.text_label || 'Kurz beschreiben')}</label>
     <input class="in-f" id="nt" maxlength="100" placeholder="${esc(F.text_placeholder || 'Ein paar Worte genügen')}">` : ''}
@@ -911,7 +942,7 @@ async function renderNew(type, forId) {
       : F.due !== false ? dueFields() : ''}
     ${F.target !== false ? targetField() : ''}
     ${t.needs_license ? `<p class="muted" style="margin-top:12px">Diese Aufgabe kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
-    <button class="btn wide" style="margin-top:20px">${forP ? 'Für ' + esc(forP.display_name) + ' abschicken' : 'Anfrage abschicken'}</button></form></main>`;
+    <button class="btn wide" style="margin-top:20px">${forP ? 'Für ' + esc(name(forP.id)) + ' abschicken' : 'Anfrage abschicken'}</button></form></main>`;
   bindHeader();
   const f = $('#nf'); bindChips(f);
   const voice = bindVoice(f, $('#nn'));
@@ -936,7 +967,7 @@ async function renderNew(type, forId) {
       if (voice?.on) await voice.stop();
       if (voice?.blob) args.p_audio = await uploadVoice(voice.blob);
       await rpc('create_request', args);
-      toast(forP ? 'Abgeschickt. ' + forP.display_name + ' und die Helfer bekommen Bescheid.' : 'Abgeschickt. Ihre Helfer werden benachrichtigt.');
+      toast(forP ? 'Abgeschickt. ' + name(forP.id) + ' und die Helfer bekommen Bescheid.' : 'Abgeschickt. Ihre Helfer werden benachrichtigt.');
       location.hash = '#/';
     } catch (err) { fail(err); btn.disabled = false; }
   };
@@ -1110,20 +1141,24 @@ async function renderHelper(tab) {
   };
   const firstName = me.display_name.split(' ')[0];
   const hearts = tab === 'offen' ? await heartCount().catch(() => ({ total: 0 })) : { total: 0 };
+  const invs = tab === 'offen' && tileOf('einladung')?.active ? (await upcomingInvites().catch(() => [])).filter(inviteForMe) : [];
   const busy = mine.filter(r => r.status === 'uebernommen').length;
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig" style="width:72px;height:72px">${BUTLER}</span><div><h1>${tab === 'meine' ? 'Deine Aufgaben' : `Hallo ${esc(firstName)}!`}</h1>
     <p class="muted">${tab === 'meine' ? (mine.length ? 'Das hast du übernommen. Wenn du fertig bist, tippe auf „Ich bin fertig“. Abhaken macht der Auftraggeber.' : '') : open.length ? `${open.length} ${open.length === 1 ? 'Aufgabe wartet' : 'Aufgaben warten'} auf jemanden.` : 'Gerade ist alles versorgt.'}</p></div></div>
     ${tab === 'offen' ? installHint() + heartLine(hearts) : ''}
-    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(p.display_name)).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a>${setting('stories_on') ? `<a class="btn ghost" href="#/geschichten">${IC.book} Geschichten sammeln</a>` : ''}</div>` : ''}
+    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(name(p.id))).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a>${setting('stories_on') ? `<a class="btn ghost" href="#/geschichten">${IC.book} Geschichten sammeln</a>` : ''}</div>` : ''}
+    ${helperInvites(invs)}
     ${toConfirm.length && tab === 'offen' ? `<h2 style="margin:0 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:22px">${toConfirm.map(r => reqCard(r, { from: true })).join('')}</div>` : ''}
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
     <div class="list">${list.length ? list.map(r => reqCard(r, { from: true, thumbs: thumbs(r) })).join('') :
       `<div class="card empty"><span class="fig">${BUTLER}</span>${tab === 'meine' ? 'Du hast gerade nichts übernommen. Schau unter „Offen“.' : 'Alles erledigt. Danke!'}</div>`}</div>
     ${tab === 'offen' ? `<div class="row between" style="margin:28px 0 12px"><h2>Termine diese Woche</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
       <div class="list">${appts.length ? appts.map(apptCard).join('') : '<div class="card empty">Keine Termine in den nächsten 7 Tagen.</div>'}</div>` : ''}
-  </main>` + tabs(tab, { offen: open.length + toConfirm.length, meine: busy });
+  </main>` + tabs(tab, { offen: open.length + toConfirm.length + invs.filter(i => !i.replies.some(r => r.profile_id === me.id)).length, meine: busy });
   bindHeader();
+  app().onclick = null;
+  bindInviteButtons(invs);
 }
 
 /* Auftrag im Namen von Oma/Opa (z. B. nach einem Anruf) */
@@ -1131,11 +1166,11 @@ async function renderOrder(forId) {
   if (isParent()) { location.hash = '#/'; return; }
   const ps = parentsList();
   const cur = ps.find(p => p.id === forId) || (ps.length === 1 ? ps[0] : null);
-  const T = cache.tiles.filter(t => t.active && ['anfrage', 'einkauf', 'termine'].includes(t.kind));
+  const T = cache.tiles.filter(t => t.active && ['anfrage', 'einkauf', 'termine', 'einladung'].includes(t.kind));
   app().innerHTML = header('Für Oma und Opa eintragen', '#/') + `<main class="wrap" style="max-width:900px"><div class="stack">
     <p class="muted">Wenn Oma oder Opa anrufen, trägst du die Aufgabe hier für sie ein. Sie läuft dann genau so, als hätten sie sie selbst geschickt. Abhaken können danach sie, du und der Admin.</p>
-    ${ps.length ? `<label class="f">Für wen?</label><div class="chips">${ps.map(p => `<a class="chip" data-keep href="#/auftrag/${p.id}" aria-pressed="${cur?.id === p.id}">${esc(p.display_name)}</a>`).join('')}</div>` : '<div class="card empty">Es gibt noch keine Benutzer mit der Rolle Oma/Opa.</div>'}
-    ${cur ? `<h2 style="margin-top:22px">Was braucht ${esc(cur.display_name)}?</h2><div class="tiles">${T.map(t => tileLink(t, cur.id)).join('')}</div>` : ''}
+    ${ps.length ? `<label class="f">Für wen?</label><div class="chips">${ps.map(p => `<a class="chip" data-keep href="#/auftrag/${p.id}" aria-pressed="${cur?.id === p.id}">${esc(name(p.id))}</a>`).join('')}</div>` : '<div class="card empty">Es gibt noch keine Benutzer mit der Rolle Oma/Opa.</div>'}
+    ${cur ? `<h2 style="margin-top:22px">Was braucht ${esc(name(cur.id))}?</h2><div class="tiles">${T.map(t => tileLink(t, cur.id)).join('')}</div>` : ''}
   </div></main>` + tabs('offen');
   bindHeader();
 }
@@ -1313,7 +1348,7 @@ async function renderProfile() {
       <p class="muted">Angemeldet: ${accounts().map(a => esc(a.username)).join(', ')}</p>
       <div class="row"><a class="btn sec" href="#/login/weitere">Weitere Person anmelden</a>${accounts().length > 1 ? `<a class="btn sec" href="#/wer">Person wechseln</a>` : ''}
       <button class="btn ghost" data-act="logout">${esc(me.display_name)} abmelden</button></div></div>
-    <p class="muted" style="text-align:center">Butler · Version 6<br><small>©2027 Thomas Schröder</small></p>
+    <p class="muted" style="text-align:center">Butler · Version 7<br><small>©2027 Thomas Schröder</small></p>
   </div></main>` + (isParent() ? '' : tabs('profil'));
   bindHeader();
   const av = $('[data-avatar]');
@@ -1404,6 +1439,9 @@ async function renderAdmin(section) {
   if (section === 'bilder') return adminImages();
   if (section === 'funktionen') return adminFeatures();
   if (section === 'reset') return adminReset();
+  if (section === 'namen') return adminNames();
+  if (section === 'texte') return adminTexts();
+  if (section === 'alarm') return adminAlarm();
   app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:900px"><div class="tiles">
     <a class="tile" href="#/admin/benutzer"><span class="ic">${IC.besuch}</span><b>Benutzer und Familien</b><span>Anlegen, Passwort, Führerschein, Gruppen</span></a>
     <a class="tile" href="#/admin/kacheln"><span class="ic">${IC.grid}</span><b>Kacheln und Felder</b><span>Was Oma und Opa sehen, Führerschein, Punkte</span></a>
@@ -1422,6 +1460,9 @@ async function renderAdmin(section) {
     <a class="tile" href="#/admin/ha"><span class="ic">${IC.home}</span><b>Home Assistant</b><span>Anzeige im Smart Home</span></a>
     <a class="tile" href="#/admin/bilder"><span class="ic">${IC.image}</span><b>Bilder</b><span>Butler, Kacheln und Fotos der Personen austauschen</span></a>
     <a class="tile" href="#/admin/funktionen"><span class="ic">${IC.toggle}</span><b>Weitere Funktionen</b><span>Alte Aufgaben, Zeit-Zeile, Stempelkarte, Anrufknöpfe, Danke-Bonus, Geschichten</span></a>
+    <a class="tile" href="#/admin/namen"><span class="ic">${IC.heart}</span><b>Anzeigenamen</b><span>Mama und Papa, Oma und Opa – je nach Gruppe</span></a>
+    <a class="tile" href="#/admin/texte"><span class="ic">${IC.bell}</span><b>Mitteilungstexte</b><span>Was aufs Handy kommt, pro Kachel</span></a>
+    <a class="tile" href="#/admin/alarm"><span class="ic">${IC.notfall}</span><b>Notfall-Alarm</b><span>Alexa-Durchsage, Licht, SMS oder Anruf</span></a>
     <a class="tile" href="#/admin/reset"><span class="ic">${IC.trash}</span><b>Zurücksetzen</b><span>Nach dem Testbetrieb: Daten löschen, vorher sichern</span></a>
   </div></main>` + tabs('admin');
   bindHeader();
@@ -1500,7 +1541,7 @@ function userDialog(p, gs, mineG) {
         const ph = d.querySelector('#uph').value.trim() || null;
         if (ph !== (p.phone || null)) await q(sb.from('profiles').update({ phone: ph }).eq('id', p.id));
       }
-      d.close(); toast('Gespeichert.'); cache.people = null; route(true);
+      d.close(); toast('Gespeichert.'); cache.people = cache.members = null; myGroupIds = null; route(true);
     } catch (err) { fail(err); }
   });
 }
@@ -1768,7 +1809,7 @@ async function renderAppointments() {
         <div class="row">${a.depart_at ? `<span class="pill">Abfahrt ${fmtTime(a.depart_at)} Uhr</span>` : ''}
           ${a.ride ? (a.ride.status === 'uebernommen' ? `<span class="pill ok">Es fährt ${esc(name(a.ride.assignee))}</span>` : a.ride.status === 'offen' ? '<span class="pill warn">Fahrer wird gesucht</span>' : '') : ''}
           <span class="sp grow"></span>
-          <button class="btn ghost small" data-ics="${a.id}">${IC.cal} In meinen Kalender</button>
+          ${!isParent() || parentsIcs() ? `<button class="btn ghost small" data-ics="${a.id}">${IC.cal} In meinen Kalender</button>` : ''}
           ${a.request_id ? `<a class="btn sec small" href="#/aufgabe/${a.request_id}">Fahrt ansehen</a>` : ''}
           <button class="btn red small" data-cancel="${a.id}">Absagen</button></div>
       </div>`).join('')}`).join('') : `<div class="card empty"><span class="fig">${BUTLER}</span>Keine Termine eingetragen.</div>`}
@@ -1791,7 +1832,7 @@ async function renderNewAppointment(forId) {
   const choices = isParent() ? parents : [...parents, ...(parents.some(p => p.id === me.id) ? [] : [me])];
   app().innerHTML = header('Neuer Termin', forId ? '#/auftrag/' + forId : '#/termine') + `<main class="wrap" style="max-width:720px"><form class="card" id="af">
     <div class="row"><span class="tile" style="min-height:0;padding:0;border:0;box-shadow:none"><span class="ic">${IC.cal}</span></span><div><h1>Neuer Termin</h1><p class="muted">Arzt, Friseur oder anderes</p></div></div>
-    ${choices.length > 1 ? `<label class="f">Für wen?</label><div class="chips" data-group="who">${choices.map(p => `<button type="button" class="chip" data-v="${p.id}" aria-pressed="${p.id === who}">${esc(p.display_name)}</button>`).join('')}</div>` : ''}
+    ${choices.length > 1 ? `<label class="f">Für wen?</label><div class="chips" data-group="who">${choices.map(p => `<button type="button" class="chip" data-v="${p.id}" aria-pressed="${p.id === who}">${esc(name(p.id))}</button>`).join('')}</div>` : ''}
     <label class="f">Was für ein Termin?</label><div class="chips" data-group="kind">${APPT_KINDS.map(k => `<button type="button" class="chip" data-v="${esc(k)}" aria-pressed="false">${esc(k)}</button>`).join('')}</div>
     <label class="f" for="at">Genauer (freiwillig)</label><input class="in-f" id="at" maxlength="100" placeholder="z. B. Dr. Müller, Kontrolle">
     <label class="f" for="ap">Wo?</label><input class="in-f" id="ap" maxlength="140" placeholder="z. B. Hauptstraße 5, Borghorst">
@@ -2212,7 +2253,9 @@ async function thanksDialog(r) {
     ev.preventDefault(); ev.submitter.disabled = true;
     try {
       await rpc('say_thanks', { p_id: r.id });
-      d.close(); confetti(); toast(`${who} bekommt Ihr Dankeschön. ♥`); route(true);
+      d.close(); confetti(); toast(`${who} bekommt Ihr Dankeschön. ♥`);
+      // Version 7: danach zurück zur Startseite
+      if (location.hash.replace(/^#\/?/, '') === '') route(true); else location.hash = '#/';
     } catch (err) { fail(err); ev.submitter.disabled = false; }
   });
 }
@@ -2294,7 +2337,7 @@ async function renderStories() {
     <h1>Geschichten sammeln</h1>
     ${!setting('stories_on') ? `<div class="card forbox">Geschichten sind ausgeschaltet. Einschalten unter Verwalten → Weitere Funktionen.</div>` : ''}
     <p class="muted">Frag Oma oder Opa beim nächsten Besuch oder am Telefon. Die Ideen unten helfen beim Erzählen. Danach hältst du die Antwort hier fest: als Aufnahme, Text oder Foto. Sie erscheint als Erinnerung auf der Fotowand.</p>
-    ${ps.length > 1 ? `<div class="chips">${ps.map(p => `<button class="chip" data-for="${p.id}" aria-pressed="${p.id === storyFor}">${esc(p.display_name)} erzählt</button>`).join('')}</div>` : ''}
+    ${ps.length > 1 ? `<div class="chips">${ps.map(p => `<button class="chip" data-for="${p.id}" aria-pressed="${p.id === storyFor}">${esc(name(p.id))} erzählt</button>`).join('')}</div>` : ''}
     ${storyPick ? `<div class="card storyask"><small class="muted">Gesprächsidee · ${esc(storyPick.cat)}</small><h3>${esc(storyPick.text)}</h3>
       <div class="row"><button class="btn" data-rec="${esc(storyPick.i)}">${IC.mic} Antwort festhalten</button><button class="btn ghost" data-shuffle>${IC.repeat} Andere Idee</button></div></div>` : ''}
     <button class="btn sec" data-rec="" style="align-self:flex-start">${IC.book} Eigene Frage festhalten</button>
@@ -2361,7 +2404,8 @@ async function renderRewards() {
 }
 
 /* ---------- Admin: Kacheln und Felder ---------- */
-const KINDS = { anfrage: 'Anfrage', einkauf: 'Einkaufen', termine: 'Termine', notfall: 'Notfallknopf', medikamente: 'Medikamente', abfall: 'Abfallkalender', nummern: 'Wichtige Nummern', dokumente: 'Dokumente', fotos: 'Fotowand', wetter: 'Wetter', checkin: 'Täglicher Check-in' };
+const KINDS = { anfrage: 'Anfrage', einkauf: 'Einkaufen', termine: 'Termine', notfall: 'Notfallknopf', medikamente: 'Medikamente', abfall: 'Abfallkalender', nummern: 'Wichtige Nummern', dokumente: 'Dokumente', fotos: 'Fotowand', wetter: 'Wetter', checkin: 'Täglicher Check-in',
+  einladung: 'Einladungen', meinetermine: 'Eigene Termine (Oma/Opa)', radio: 'Radio', regenradar: 'Regenradar' };
 const ICON_CHOICES = ['einkauf', 'fahrt', 'arzt', 'technik', 'defekt', 'besuch', 'sonst', 'cal', 'pill', 'trash', 'phone', 'doc', 'cam', 'sun', 'heart', 'gift', 'plant', 'dog', 'key', 'home', 'print', 'mic', 'star'];
 async function adminTiles() {
   cache.tiles = null; await tiles();
@@ -2421,9 +2465,16 @@ function tileDialog(t) {
       ${box('f_target', F.target !== false, '„An wen?“ (Familie, Gruppe, Person)')}` : ''}
     ${t.kind === 'einkauf' ? `<h3 style="margin-top:18px">Beim Abschicken fragen</h3>${box('f_due', F.due !== false, 'Bis wann?')}${box('f_store', F.store !== false, 'Welcher Laden?')}${box('f_target', F.target !== false, 'An wen?')}${box('f_note', F.note !== false, 'Noch etwas dazu?')}` : ''}
     ${t.kind === 'termine' ? `<h3 style="margin-top:18px">Felder</h3>${box('f_ride', F.ride !== false, 'Fahrdienst anfragen')}${box('f_target', F.target !== false, 'An wen? (für den Fahrdienst)')}` : ''}
-    ${t.kind === 'wetter' ? `<label class="f" for="w_place">Ort</label><input class="in-f" id="w_place" value="${esc(F.place || 'Borghorst')}">
-      <div class="row"><input class="in-f grow" id="w_lat" value="${esc(F.lat ?? 52.1253)}" aria-label="Breitengrad"><input class="in-f grow" id="w_lon" value="${esc(F.lon ?? 7.3936)}" aria-label="Längengrad"></div>
-      <small class="muted">Breiten- und Längengrad, z. B. von Google Maps.</small>` : ''}
+    ${t.kind === 'wetter' ? `<label class="f">Darstellung</label><div class="chips" data-group="wxstyle">${[['klassisch', 'Klassisch (klein)'], ['gross', 'Groß mit Uhr und 5 Tagen']].map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${(F.style || 'klassisch') === k}">${l}</button>`).join('')}</div>
+      ${geoFields('w', F)}` : ''}
+    ${t.kind === 'regenradar' ? geoFields('r', F) : ''}
+    ${t.kind === 'meinetermine' ? `<p class="muted">Oma und Opa sehen hier ihre eigenen Termine (und Einladungen) übersichtlich groß.</p>${box('m_ics', F.ics !== false, 'Oma und Opa dürfen Termine in ihren Handy-Kalender übernehmen („In meinen Kalender“)')}` : ''}
+    ${t.kind === 'radio' ? `<h3 style="margin-top:18px">Sender</h3><p class="muted">Name, Bild (freiwillig) und die Adresse des Web-Streams. Sie muss mit https:// beginnen. Die Adresse findest du meist auf der Internetseite des Senders oder auf radio-browser.info.</p>
+      <div id="stl" class="stack">${(F.stations || []).map((st, k) => stationRow(st, k)).join('')}</div>
+      <button type="button" class="btn sec small" data-addst style="margin-top:10px">Sender hinzufügen</button>` : ''}
+    ${['anfrage', 'einkauf', 'termine', 'einladung'].includes(t.kind) ? `<label class="f" for="t_push">Mitteilungstext aufs Handy</label><input class="in-f" id="t_push" maxlength="120" value="${esc(F.push || (t.key ? pushDefault(t) : '{Name} hat eine Anfrage: {Titel}'))}">
+      <small class="muted">{Name} = wer etwas braucht, {Titel} = worum es geht.</small>` : ''}
+    ${t.kind === 'einladung' ? `<p class="muted" style="margin-top:12px">Wie viele Punkte es für eine Zusage gibt, stellst du unter „Weitere Funktionen“ ein.</p>` : ''}
     ${t.kind === 'checkin' ? `<label class="f" for="c_until">Bis wann soll sich Oma/Opa melden?</label><input class="in-f" id="c_until" type="time" value="${esc(F.until || '10:00')}" style="width:160px">
       <small class="muted">Eine Stunde vorher kommt eine sanfte Erinnerung. Fehlt der Check-in danach, bekommt der Admin Bescheid.</small>` : ''}
     ${t.kind === 'abfall' ? `<label class="f" for="a_rem">Erinnerung am Vortag um</label><input class="in-f" id="a_rem" type="time" value="${esc(F.remind || '17:00')}" style="width:160px">` : ''}
@@ -2431,6 +2482,9 @@ function tileDialog(t) {
     ${isReq && !isNew ? `<button type="button" class="btn red small" data-del style="margin-top:16px">Kachel löschen</button>` : ''}
     </div><div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`, bindChips);
   const val = id => d.querySelector('#' + id);
+  if (t.kind === 'wetter') bindGeo(d, 'w');
+  if (t.kind === 'regenradar') bindGeo(d, 'r');
+  if (t.kind === 'radio') bindStations(d);
   d.addEventListener('click', async e => {
     if (!e.target.closest('[data-del]')) return;
     if (!(await ask(t.title + ' löschen?', 'Alte Anfragen bleiben erhalten. Statt zu löschen kannst du die Kachel auch ausschalten.', 'Löschen', 'Abbrechen', true))) return;
@@ -2448,7 +2502,14 @@ function tileDialog(t) {
     }
     if (t.kind === 'einkauf') Object.assign(fields, { due: ch('f_due'), store: ch('f_store'), target: ch('f_target'), note: ch('f_note') });
     if (t.kind === 'termine') Object.assign(fields, { ride: ch('f_ride'), target: ch('f_target') });
-    if (t.kind === 'wetter') Object.assign(fields, { place: val('w_place').value.trim(), lat: +val('w_lat').value.replace(',', '.') || 52.1253, lon: +val('w_lon').value.replace(',', '.') || 7.3936 });
+    if (t.kind === 'wetter') Object.assign(fields, { style: chipVal(d, 'wxstyle') || 'klassisch', place: val('w_place').value.trim(), lat: +val('w_lat').value.replace(',', '.') || 52.1253, lon: +val('w_lon').value.replace(',', '.') || 7.3936 });
+    if (t.kind === 'regenradar') Object.assign(fields, { place: val('r_place').value.trim(), lat: +val('r_lat').value.replace(',', '.') || 52.1253, lon: +val('r_lon').value.replace(',', '.') || 7.3936 });
+    if (t.kind === 'meinetermine') fields.ics = ch('m_ics');
+    if (val('t_push')) fields.push = val('t_push').value.trim() || pushDefault(t);
+    if (t.kind === 'radio') {
+      fields.stations = [...d.querySelectorAll('.strow')].map(r => ({ name: r.querySelector('[data-sn]').value.trim(), url: r.querySelector('[data-su]').value.trim(), ...(r.dataset.img ? { img: r.dataset.img } : {}) })).filter(x => x.name && x.url);
+      if (fields.stations.some(x => !/^https:\/\//.test(x.url))) return toast('Die Stream-Adressen müssen mit https:// beginnen.', true);
+    }
     if (t.kind === 'checkin') fields.until = val('c_until').value || '10:00';
     if (t.kind === 'abfall') fields.remind = val('a_rem').value || '17:00';
     if (t.kind === 'fotos') fields.slideshow = ch('p_show');
@@ -2621,7 +2682,7 @@ function recurringDialog(r) {
       <select class="in-f grow" id="ru">${MONTHS.map((m, i) => `<option value="${i + 1}" ${i + 1 === r.month_to ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
     <label class="f">Erledigen bis</label><div class="chips" data-group="rd">${[['heute', 'Am selben Tag'], ['woche', 'In der Woche'], ['irgendwann', 'Irgendwann']].map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === r.due_kind}">${l}</button>`).join('')}</div>
     ${parentsList().length > 1 ? `<label class="f">Im Namen von</label><div class="chips" data-group="rp">${parentsList().map(p => `<button type="button" class="chip" data-v="${p.id}" aria-pressed="${p.id === r.for_person}">${esc(p.display_name)}</button>`).join('')}</div>` : ''}
-    ${targetField(r)}
+    ${targetField(r, true)}
     <label class="f" for="rno">Hinweis (freiwillig)</label><textarea class="in-f" id="rno" maxlength="500">${esc(r.note)}</textarea>
     <label class="check"><input type="checkbox" id="ra" ${r.active ? 'checked' : ''}> Aktiv</label>
     ${isNew ? '' : `<button type="button" class="btn red small" data-del style="margin-top:12px">Löschen</button>`}</div>
@@ -2764,6 +2825,12 @@ async function adminFeatures() {
       <div class="row"><input class="in-f" id="tb" type="number" min="0" max="100" step="1" value="${+setting('thanks_bonus', 5) || 0}" style="width:110px"><button class="btn sec small" data-bonus>Speichern</button></div>
       <small class="muted">Einmal pro Aufgabe. 0 schaltet den Bonus aus. Es gilt die Enkelkinder-Regel unter „Punkte und Belohnungen“.</small>
     </div>
+    <div class="card stack"><h2>Startseite von Oma und Opa</h2>
+      ${sw('today_line', '„Was steht heute an?“ oben anzeigen', 'Eine Zeile mit dem nächsten Termin (auch eigene Termine), wer heute kommt und ob die Tabletten genommen sind.')}
+    </div>
+    <div class="card stack"><h2>Einladungen</h2>
+      ${num('invite_points', 'Punkte für eine Zusage', 5, 0, 50, 'Punkte', 'Einmal pro Einladung. Wer wieder absagt, verliert sie. Es gilt die Enkelkinder-Regel. Einladungen schaltest du unter „Kacheln und Felder“ ein (Kachel „Einladen“).')}
+    </div>
     <div class="card stack"><h2>Alte Aufgaben automatisch beenden</h2>
       ${num('expire_days', 'Tage nach der Fälligkeit', 3, 1, 60, 'Tage', 'Bei „Heute“, „Morgen“ und Datum zählt der Tag selbst, bei „Diese Woche“ der Sonntag (ab Freitag eingestellt: der Sonntag der Woche danach). Danach läuft eine Aufgabe ohne Punkte ab, der Auftraggeber bekommt Bescheid. Wer übernommen und nicht fertig gemeldet hat, wird vorher einmal erinnert.')}
       ${num('expire_someday_days', 'Frist für „Irgendwann“', 30, 7, 365, 'Tage', 'Gezählt ab dem Einstellen. Eine Woche vorher bekommt der Auftraggeber eine Erinnerung.')}
@@ -2813,7 +2880,7 @@ async function adminFeatures() {
 
 /* ---------- Admin: Zurücksetzen (z. B. nach dem Testbetrieb) ---------- */
 const RESET_PARTS = [
-  ['aufgaben', 'Aufgaben, Einkäufe und Nachrichten', 'inkl. Sprachnachrichten und Kassenbons'],
+  ['aufgaben', 'Aufgaben, Einkäufe, Einladungen und Nachrichten', 'inkl. Sprachnachrichten und Kassenbons'],
   ['punkte', 'Punkte, Sammelkarten und eingelöste Belohnungen', 'Rangliste, Abzeichen und Stempel beginnen neu'],
   ['fotos', 'Fotos und Erinnerungen', 'Fotowand und festgehaltene Geschichten'],
   ['checkins', 'Check-ins und Medikamenten-Haken', '']
@@ -2848,8 +2915,8 @@ async function adminReset() {
     try {
       if ('backup' in b.dataset) {
         b.disabled = true;
-        const T = ['requests', 'shopping_items', 'comments', 'points_log', 'card_drops', 'reward_claims', 'photos', 'stories', 'checkins', 'med_log', 'profiles', 'groups', 'profile_groups', 'rewards', 'appointments'];
-        const data = { erstellt: new Date().toISOString(), version: 6 };
+        const T = ['requests', 'shopping_items', 'comments', 'points_log', 'card_drops', 'reward_claims', 'photos', 'stories', 'checkins', 'med_log', 'profiles', 'groups', 'profile_groups', 'rewards', 'appointments', 'invitations', 'invitation_replies', 'senior_names'];
+        const data = { erstellt: new Date().toISOString(), version: 7 };
         for (const t of T) data[t] = await q(sb.from(t).select('*').limit(10000));
         const file = new File([JSON.stringify(data, null, 1)], `butler-sicherung-${todayKey()}.json`, { type: 'application/json' });
         if (isIOS() && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Butler-Sicherung' }).catch(err => { if (err?.name !== 'AbortError') throw err; });
@@ -2885,6 +2952,638 @@ async function adminReset() {
         location.hash = '#/admin';
       }
     } catch (err) { fail(err); b.disabled = false; }
+  };
+}
+
+/* =====================================================================
+   Version 7: Einladungen, Meine Termine, „Was steht heute an?“, Radio,
+   Regenradar, große Wetterkarte, Anzeigenamen, Mitteilungstexte, Notfall-Alarm
+   ===================================================================== */
+IC.radio = I('<rect x="3" y="8" width="18" height="12" rx="2.5"/><circle cx="15.5" cy="14" r="3"/><path d="M6.5 12h4M6.5 15h4M6.5 18h4M7 8l10-4.5"/>');
+IC.umbrella = I('<path d="M3 12a9 9 0 0118 0z"/><path d="M12 12v6.5a2 2 0 01-4 0M12 3v1"/>');
+IC.mail = I('<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3.5 7l8.5 6.5L20.5 7"/>');
+IC.stop = I('<rect x="6" y="6" width="12" height="12" rx="2"/>');
+IC.today = I('<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><circle cx="12" cy="15" r="2" fill="currentColor"/>');
+ICON_CHOICES.push('radio', 'umbrella', 'mail');
+
+const parentsIcs = () => tileOf('meinetermine')?.fields?.ics !== false;
+const hm = d => new Date(d).toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+
+/* ---------- Einladungen ---------- */
+const THEMES = {
+  kaffee: ['Kaffeetrinken', '☕', 'Kaffee und Kuchen'],
+  kuchen: ['Kuchen essen', '🍰', 'Es gibt Kuchen'],
+  geburtstag: ['Geburtstag', '🎂', 'Wir feiern Geburtstag'],
+  feier: ['Familienfeier', '🎉', 'Familienfeier'],
+  grillen: ['Grillen', '🌭', 'Grillabend'],
+  essen: ['Gemeinsam essen', '🍽️', 'Gemeinsames Essen'],
+  treffen: ['Treffen', '🤝', 'Familientreffen']
+};
+const themeOf = k => THEMES[k] || THEMES.kaffee;
+async function upcomingInvites() {
+  const rows = await q(sb.from('invitations').select('*').is('canceled_at', null).gte('starts_at', new Date(Date.now() - 6 * 3600e3).toISOString()).order('starts_at').limit(50));
+  const ids = rows.map(i => i.id);
+  const reps = ids.length ? await q(sb.from('invitation_replies').select('*').in('invitation_id', ids)) : [];
+  rows.forEach(i => i.replies = reps.filter(r => r.invitation_id === i.id));
+  return rows;
+}
+// Ist die Einladung an mich gerichtet? (wie in der Datenbank: ohne Ziel = alle Helfer)
+const inviteForMe = i => !isParent() && i.host !== me.id && (!i.target_group && !i.target_person || i.target_person === me.id || (myGroupIds || []).includes(i.target_group));
+// Wer ist eingeladen? (für die Übersicht bei Oma/Opa)
+function invitees(i) {
+  return Object.values(cache.people).filter(p => p.active && ['helfer', 'admin'].includes(p.role) && p.id !== i.host
+    && (!i.target_group && !i.target_person || i.target_person === p.id || (cache.members || []).some(m => m.group_id === i.target_group && m.profile_id === p.id)));
+}
+const fmtWhen = d => `${fmtDay(d)}, ${hm(d)} Uhr`;
+function inviteCard(i, big) {
+  const [lbl, emo] = themeOf(i.theme);
+  const plain = i.theme === 'treffen';
+  return `<div class="invcard th-${esc(i.theme)} ${big ? 'big' : ''} ${plain ? 'plain' : ''}">
+    <div class="invhead"><span class="invemo" aria-hidden="true">${emo}</span><small>${plain ? 'Einladung' : 'Herzliche Einladung'}</small></div>
+    <h2>${esc(i.title)}</h2>
+    <p class="invwhen"><b>${esc(fmtDay(i.starts_at))}</b> um <b>${hm(i.starts_at)} Uhr</b>${i.place ? `<br>${esc(i.place)}` : ''}</p>
+    ${i.note && big ? `<p class="invnote">${esc(i.note)}</p>` : ''}
+    <p class="invfrom">${plain ? 'Von' : 'Es freut sich'} ${esc(name(i.host))}${i.created_by !== i.host && big ? ` <small>(eingetragen von ${esc(name(i.created_by))})</small>` : ''}</p>
+  </div>`;
+}
+function replySummary(i) {
+  const yes = i.replies.filter(r => r.answer === 'ja'), no = i.replies.filter(r => r.answer === 'nein');
+  return `<div class="invsum"><span class="pill ok">${yes.length} ${yes.length === 1 ? 'kommt' : 'kommen'}</span>${no.length ? `<span class="pill">${no.length} verhindert</span>` : ''}
+    <span class="avas">${yes.slice(0, 8).map(r => avatar(r.profile_id, 30)).join('')}</span></div>`;
+}
+function myInviteBox(i) {
+  const mine = i.replies.find(r => r.profile_id === me.id);
+  return `<div class="invreply">${mine ? `<span class="pill ${mine.answer === 'ja' ? 'ok' : ''}">${mine.answer === 'ja' ? '🎉 Du hast zugesagt' : 'Du hast abgesagt'}</span>` : '<b>Kommst du?</b>'}
+    <div class="row"><button class="btn ok ${mine?.answer === 'ja' ? 'ghost' : ''}" data-inv="${i.id}" data-ans="ja" ${mine?.answer === 'ja' ? 'disabled' : ''}>🎉 Ich komme</button>
+    <button class="btn ${mine?.answer === 'nein' ? 'ghost' : 'sec'}" data-inv="${i.id}" data-ans="nein" ${mine?.answer === 'nein' ? 'disabled' : ''}>Leider verhindert</button></div></div>`;
+}
+function inviteIcs(i) {
+  return icsFor(themeOf(i.theme)[1] + ' ' + i.title + ' (' + name(i.host) + ')', i.starts_at, { uid: 'i' + i.id, place: i.place, note: i.note, minutes: 120, remind: 120 });
+}
+async function answerInvite(i, ans) {
+  let note = '';
+  if (ans === 'nein') {
+    const d = dialog(`<form method="dialog"><div class="db"><h2>Schade!</h2><p class="muted">${esc(name(i.host))} bekommt Bescheid.</p>
+      <label class="f" for="inn">Ein paar Worte dazu? (freiwillig)</label><input class="in-f" id="inn" maxlength="200" placeholder="z. B. Bin im Urlaub, nächstes Mal gern!"></div>
+      <div class="df"><button class="btn ghost" value="0" formnovalidate>Zurück</button><button class="btn" value="1">Absagen</button></div></form>`);
+    const ok = await new Promise(res => d.addEventListener('close', () => res(d.returnValue === '1')));
+    if (!ok) return;
+    note = d.querySelector('#inn').value.trim();
+  }
+  const rep = await rpc('reply_invitation', { p_id: i.id, p_answer: ans, p_note: note });
+  if (ans === 'ja') {
+    confetti();
+    const d = dialog(`<form method="dialog"><div class="db center-text"><h2>🎉 Schön, dass du kommst!</h2>
+      <p>${esc(name(i.host))} freut sich.${rep?.points ? ` Dafür gibt es ${rep.points} Punkte.` : ''}</p><p class="muted">Soll der Termin in deinen Handy-Kalender?</p></div>
+      <div class="df"><button class="btn ghost" value="0">Nein, danke</button><button class="btn" value="1">${IC.cal} In meinen Kalender</button></div></form>`);
+    d.addEventListener('close', () => { if (d.returnValue === '1') downloadIcs(inviteIcs(i)); });
+  } else toast('Abgesagt. ' + name(i.host) + ' bekommt Bescheid.');
+  route(true);
+}
+async function renderInviteNew(forId) {
+  const t = tileOf('einladung');
+  if (!t?.active || (isParent() && !tileVisible(t))) { location.hash = '#/'; return; }
+  const forP = forId ? parentsList().find(p => p.id === forId) : null;
+  if (!isParent() && !forP) { location.hash = '#/auftrag'; return; }
+  const host = forP?.id || me.id;
+  let theme = 'kaffee';
+  const tomorrow = dayKey(Date.now() + 864e5);
+  app().innerHTML = header('Einladen', forId ? '#/auftrag/' + forId : '#/') + `<main class="wrap" style="max-width:760px"><form class="card stack" id="if">
+    <h1>${forP ? esc(name(forP.id)) + ' lädt ein' : 'Familie einladen'}</h1>
+    <p class="muted">Die Eingeladenen bekommen eine hübsche Karte aufs Handy und antworten mit „Ich komme“ oder „Leider verhindert“.</p>
+    <label class="f">Wozu?</label><div class="chips themes" data-group="theme">${Object.entries(THEMES).map(([k, [l, e]]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${k === theme}"><span aria-hidden="true">${e}</span> ${esc(l)}</button>`).join('')}</div>
+    <label class="f" for="it">Überschrift</label><input class="in-f" id="it" maxlength="100" required value="${esc(themeOf(theme)[2])}">
+    <label class="f" for="idt">Wann?</label><div class="row"><input class="in-f grow" type="date" id="idt" required min="${todayKey()}" value="${tomorrow}"><input class="in-f" style="width:140px" type="time" id="itm" required value="15:00"></div>
+    <label class="f" for="ipl">Wo?</label><input class="in-f" id="ipl" maxlength="140" placeholder="z. B. Bei uns zu Hause">
+    <label class="f" for="ino">Noch etwas dazu? (freiwillig)</label><textarea class="in-f" id="ino" maxlength="600" placeholder="z. B. Bringt gute Laune mit!"></textarea>
+    ${targetField()}
+    <h3 style="margin-top:18px">So sieht die Karte aus</h3><div id="iprev"></div>
+    <button class="btn wide" style="margin-top:12px">${IC.mail} Einladung verschicken</button></form></main>`;
+  bindHeader();
+  const f = $('#if'); bindChips(f);
+  const it = $('#it');
+  const prev = () => {
+    const d = new Date($('#idt').value + 'T' + ($('#itm').value || '15:00'));
+    $('#iprev').innerHTML = inviteCard({ theme, title: it.value || themeOf(theme)[2], starts_at: isNaN(d) ? new Date() : d, place: $('#ipl').value, note: $('#ino').value, host, created_by: host }, true);
+  };
+  f.querySelector('[data-group=theme]').addEventListener('click', e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    if (!it.value || Object.values(THEMES).some(x => x[2] === it.value)) it.value = THEMES[b.dataset.v][2];
+    theme = b.dataset.v; prev();
+  });
+  f.addEventListener('input', prev); prev();
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const at = new Date($('#idt').value + 'T' + $('#itm').value);
+    if (isNaN(at)) return toast('Bitte Datum und Uhrzeit wählen.', true);
+    const btn = f.querySelector('button.btn.wide'); btn.disabled = true;
+    try {
+      const i = await rpc('create_invitation', { p_theme: theme, p_title: it.value.trim().slice(0, 140), p_starts_at: at.toISOString(), p_place: $('#ipl').value.trim(), p_note: $('#ino').value.trim(), ...targetArgs(f), p_for: forP?.id || null });
+      confetti(); toast('Die Einladung ist verschickt!');
+      location.hash = '#/einladung/' + i.id;
+    } catch (err) { fail(err); btn.disabled = false; }
+  };
+}
+async function renderInvite(id) {
+  const i = await q(sb.from('invitations').select('*').eq('id', id).maybeSingle());
+  if (!i) { app().innerHTML = header('Einladung', '#/') + `<main class="wrap"><div class="card empty">Diese Einladung gibt es nicht mehr.</div></main>`; return; }
+  i.replies = await q(sb.from('invitation_replies').select('*').eq('invitation_id', id).order('at'));
+  const past = new Date(i.starts_at) < Date.now() - 6 * 3600e3;
+  const canCancel = !i.canceled_at && !past && (isAdmin() || [i.host, i.created_by].includes(me.id) || (isParent() && parentsList().some(p => p.id === i.host)));
+  const invited = inviteForMe(i) || (isAdmin() && i.host !== me.id);
+  const yes = i.replies.filter(r => r.answer === 'ja'), no = i.replies.filter(r => r.answer === 'nein');
+  const open = invitees(i).filter(p => !i.replies.some(r => r.profile_id === p.id));
+  const person = r => `<div class="invp">${avatar(r.profile_id || r.id, 40)}<span class="grow"><b>${esc(name(r.profile_id || r.id))}</b>${r.note ? `<br><small class="muted">„${esc(r.note)}“</small>` : ''}</span></div>`;
+  app().innerHTML = header('Einladung', isParent() ? '#/' : '#/') + `<main class="wrap" style="max-width:720px"><div class="stack">
+    ${i.canceled_at ? '<div class="card forbox">Diese Einladung wurde abgesagt.</div>' : ''}
+    ${inviteCard(i, true)}
+    ${invited && !i.canceled_at && !past ? `<div class="card">${myInviteBox(i)}</div>` : ''}
+    <div class="card stack"><h2>${yes.length ? `${yes.length} ${yes.length === 1 ? 'kommt' : 'kommen'} 🎉` : 'Noch keine Zusage'}</h2>
+      ${yes.map(person).join('')}
+      ${no.length ? `<h3 style="margin-top:14px">Leider verhindert</h3>${no.map(person).join('')}` : ''}
+      ${open.length && (isParent() || isAdmin() || i.created_by === me.id) ? `<h3 style="margin-top:14px">Noch keine Antwort</h3><p class="muted">${open.map(p => esc(name(p.id))).join(', ')}</p>` : ''}</div>
+    <div class="row">${!i.canceled_at && (!isParent() || parentsIcs()) ? `<button class="btn sec" data-ics>${IC.cal} In meinen Kalender</button>` : ''}
+      ${canCancel ? `<button class="btn red" data-cancel>Einladung absagen</button>` : ''}</div>
+  </div></main>`;
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.inv) return answerInvite(i, b.dataset.ans);
+      if ('ics' in b.dataset) return downloadIcs(inviteIcs(i));
+      if ('cancel' in b.dataset) {
+        if (!(await ask('Einladung absagen?', 'Alle, die zugesagt haben, bekommen Bescheid.', 'Ja, absagen', 'Nein', true))) return;
+        await rpc('cancel_invitation', { p_id: i.id }); toast('Abgesagt.'); location.hash = '#/';
+      }
+    } catch (err) { fail(err); }
+  };
+}
+// Einladungen auf der Startseite der Helfer
+function helperInvites(list) {
+  if (!list.length) return '';
+  return `<h2 style="margin:0 0 12px">Einladungen</h2><div class="list" style="margin-bottom:22px">${list.map(i => `<div class="card invmini">
+    <a href="#/einladung/${i.id}" class="invlink">${inviteCard(i)}</a>${myInviteBox(i)}</div>`).join('')}</div>`;
+}
+function bindInviteButtons(list) {
+  app().onclick = async e => {
+    const b = e.target.closest('[data-inv]'); if (!b) return;
+    const i = list.find(x => x.id === +b.dataset.inv);
+    if (i) try { await answerInvite(i, b.dataset.ans); } catch (err) { fail(err); }
+  };
+}
+// Einladungen auf der Startseite von Oma/Opa
+function parentInvites(list) {
+  if (!list.length) return '';
+  return `<div class="row between" style="margin:6px 0 12px"><h2>Ihre Einladungen</h2></div><div class="list" style="margin-bottom:18px">${list.map(i => `<a class="card invrow" href="#/einladung/${i.id}">
+    <span class="invemo" aria-hidden="true">${themeOf(i.theme)[1]}</span><div class="grow"><h3>${esc(i.title)}</h3><div class="meta">${esc(fmtWhen(i.starts_at))}</div>${replySummary(i)}</div></a>`).join('')}</div>`;
+}
+
+/* ---------- Meine Termine (für Oma und Opa) ---------- */
+async function renderMyAppointments() {
+  const t = tileOf('meinetermine');
+  if (!isParent()) { location.hash = '#/termine'; return; }
+  if (!tileVisible(t)) { location.hash = '#/'; return; }
+  const [rows, invs] = await Promise.all([upcomingAppointments(), tileOf('einladung')?.active ? upcomingInvites() : []]);
+  const items = [...rows.filter(a => a.person === me.id).map(a => ({ k: 'a', at: a.starts_at, a })),
+    ...invs.filter(i => i.host === me.id || i.replies.some(r => r.profile_id === me.id && r.answer === 'ja')).map(i => ({ k: 'i', at: i.starts_at, i }))]
+    .sort((x, y) => new Date(x.at) - new Date(y.at));
+  const byDay = {};
+  items.forEach(x => (byDay[dayKey(x.at)] ||= []).push(x));
+  const ics = parentsIcs();
+  const canAdd = tileVisible(tileOf('termine'));
+  app().innerHTML = header('Meine Termine', '#/') + `<main class="wrap" style="max-width:760px"><div class="stack">
+    <div class="row between"><h1>Meine Termine</h1>${canAdd ? `<a class="btn" href="#/termin">Neuer Termin</a>` : ''}</div>
+    ${items.length ? Object.values(byDay).map(list => `<h2 style="margin-top:20px">${esc(fmtDay(list[0].at))}</h2>${list.map(x => x.k === 'a' ? `<div class="card stack mytermin">
+      <div class="row"><span class="tbig">${hm(x.a.starts_at)}</span><div class="grow"><h3>${esc(x.a.title)}</h3>${x.a.place ? `<p class="muted">${esc(x.a.place)}</p>` : ''}</div></div>
+      ${x.a.note ? `<p style="white-space:pre-wrap">${esc(x.a.note)}</p>` : ''}
+      <div class="row">${x.a.depart_at ? `<span class="pill">Abfahrt ${hm(x.a.depart_at)} Uhr</span>` : ''}
+        ${x.a.ride ? (x.a.ride.status === 'uebernommen' ? `<span class="pill ok">Es fährt ${esc(name(x.a.ride.assignee))}</span>` : x.a.ride.status === 'offen' ? '<span class="pill warn">Fahrer wird gesucht</span>' : '') : ''}
+        <span class="grow"></span>${ics ? `<button class="btn sec small" data-ics="${x.a.id}">${IC.cal} In meinen Kalender</button>` : ''}</div></div>`
+      : `<a class="card invrow" href="#/einladung/${x.i.id}"><span class="invemo">${themeOf(x.i.theme)[1]}</span><div class="grow"><h3>${hm(x.i.starts_at)} Uhr · ${esc(x.i.title)}</h3><div class="meta">${x.i.host === me.id ? 'Ihre Einladung' : 'Einladung von ' + esc(name(x.i.host))}</div>${x.i.host === me.id ? replySummary(x.i) : ''}</div></a>`).join('')}`).join('')
+      : `<div class="card empty"><span class="fig">${BUTLER}</span>Keine Termine eingetragen.</div>`}
+  </div></main>`;
+  bindHeader();
+  app().onclick = e => {
+    const b = e.target.closest('[data-ics]'); if (!b) return;
+    const a = rows.find(x => x.id === +b.dataset.ics);
+    downloadIcs(icsFor(a.title, a.depart_at || a.starts_at, { uid: 'a' + a.id, place: a.place, note: [a.depart_at ? 'Abfahrt ' + hm(a.depart_at) + ' Uhr, Termin ' + hm(a.starts_at) + ' Uhr' : '', a.note].filter(Boolean).join('\n'), minutes: 60, remind: 60 }));
+  };
+}
+
+/* ---------- „Was steht heute an?“ (Startseite Oma/Opa) ---------- */
+async function todayLine(meds, invs) {
+  const today = todayKey();
+  const pIds = parentsList().map(p => p.id);
+  const [appts, reqs] = await Promise.all([upcomingAppointments(20, 14),
+    q(sb.from('requests').select('id,type,title,status,assignee,depart_at,due_kind,due_date,created_by').in('status', ['uebernommen', 'gemeldet']).not('assignee', 'is', null))]);
+  const lines = [];
+  const mineA = appts.filter(a => a.person === me.id || pIds.includes(a.person));
+  const todayA = mineA.filter(a => dayKey(a.starts_at) === today && new Date(a.starts_at) > Date.now() - 3600e3);
+  if (todayA.length) todayA.forEach(a => lines.push([IC.cal, `<b>${hm(a.starts_at)} Uhr</b> ${esc(a.title)}${a.person !== me.id ? ' (' + esc(name(a.person)) + ')' : ''}${a.ride?.assignee && a.ride.status === 'uebernommen' ? ` · ${esc(name(a.ride.assignee))} fährt um ${hm(a.depart_at)} Uhr` : ''}`]));
+  else if (mineA.length) { const a = mineA[0]; lines.push([IC.cal, `Nächster Termin: <b>${esc(fmtDay(a.starts_at))}, ${hm(a.starts_at)} Uhr</b> ${esc(a.title)}`]); }
+  // Wer kommt heute?
+  const comes = new Map();
+  reqs.filter(r => pIds.includes(r.created_by) && r.assignee && ((r.depart_at && dayKey(r.depart_at) === today) || (r.due_kind === 'heute') || (r.due_kind === 'datum' && r.due_date === today)))
+    .forEach(r => comes.set(r.assignee, (comes.get(r.assignee) || []).concat(r.depart_at ? 'fährt um ' + hm(r.depart_at) + ' Uhr' : r.title)));
+  invs.filter(i => dayKey(i.starts_at) === today && pIds.includes(i.host)).forEach(i => i.replies.filter(r => r.answer === 'ja')
+    .forEach(r => comes.set(r.profile_id, (comes.get(r.profile_id) || []).concat(hm(i.starts_at) + ' Uhr ' + themeOf(i.theme)[1]))));
+  if (comes.size) lines.push([IC.besuch, `Heute kommt ${[...comes.entries()].map(([pid, w]) => `<b>${esc(name(pid))}</b> <small>(${esc(w.slice(0, 2).join(', '))})</small>`).join(', ')}`]);
+  if (meds.length) {
+    const done = meds.filter(m => m.taken).length;
+    lines.push([IC.pill, done === meds.length ? `Tabletten: <b>alle genommen</b> ✓` : `Tabletten: <b>${done} von ${meds.length}</b> genommen${meds.some(m => m.late) ? ' – bitte nachsehen' : ''}`]);
+  }
+  if (!lines.length) lines.push([IC.sun, 'Heute steht nichts Besonderes an. Einen schönen Tag!']);
+  return `<div class="card todayline"><h2>${IC.today} Was steht heute an?</h2><ul>${lines.map(([ic, t]) => `<li>${ic}<span>${t}</span></li>`).join('')}</ul></div>`;
+}
+
+/* ---------- Radio ---------- */
+let radioAudio = null, radioNow = null;
+function radioBar() {
+  let bar = $('#radiobar');
+  if (!radioNow) { bar?.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'radiobar'; document.body.append(bar); bar.onclick = e => { if (e.target.closest('[data-rstop]')) radioStop(); }; }
+  bar.innerHTML = `<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span><b>${esc(radioNow.name)}</b><span class="grow"></span><button class="btn red small" data-rstop>${IC.stop} Aus</button>`;
+}
+function radioPlay(st) {
+  if (!radioAudio) { radioAudio = new Audio(); radioAudio.preload = 'none'; radioAudio.addEventListener('error', () => { if (radioNow) { toast('Der Sender ist gerade nicht erreichbar.', true); radioStop(); } }); }
+  radioAudio.src = st.url; radioNow = st;
+  radioAudio.play().catch(err => { if (err?.name !== 'AbortError') { toast('Radio konnte nicht starten.', true); radioStop(); } });
+  radioBar();
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: st.name, artist: 'Butler-Radio' });
+}
+function radioStop() { if (radioAudio) { radioAudio.pause(); radioAudio.removeAttribute('src'); radioAudio.load(); } radioNow = null; radioBar(); if ($('.radiogrid')) route(true); }
+const stations = () => (tileOf('radio')?.fields?.stations || []).filter(s => s && s.name && /^https:\/\//.test(s.url || ''));
+async function renderRadio() {
+  const t = tileOf('radio');
+  if (!t?.active || (isParent() && !tileVisible(t))) { location.hash = '#/'; return; }
+  const S = stations();
+  app().innerHTML = header(t.title || 'Radio', '#/') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>${IC.radio} Radio hören</h1><p class="muted">Auf einen Sender tippen. Nochmal tippen oder „Aus“ hält das Radio an.</p>
+    <div class="radiogrid">${S.length ? S.map((s, k) => `<button class="station ${radioNow?.url === s.url ? 'on' : ''}" data-st="${k}">
+      <span class="sic">${typeof s.img === 'string' && /^data:image\//.test(s.img) ? `<img src="${esc(s.img)}" alt="">` : IC.radio}</span><b>${esc(s.name)}</b>
+      <small>${radioNow?.url === s.url ? '<span class="eq"><i></i><i></i><i></i></span> läuft' : 'Antippen zum Hören'}</small></button>`).join('')
+      : `<div class="card empty">Noch keine Sender eingetragen.${isAdmin() ? ' Unter Verwalten → Kacheln → Radio.' : ''}</div>`}</div>
+    ${radioNow ? `<button class="btn red wide" data-off>${IC.stop} Radio aus</button>` : ''}
+  </div></main>`;
+  bindHeader();
+  app().onclick = e => {
+    if (e.target.closest('[data-off]')) return radioStop();
+    const b = e.target.closest('[data-st]'); if (!b) return;
+    const s = S[+b.dataset.st];
+    if (radioNow?.url === s.url) return radioStop();
+    radioPlay(s); route(true);
+  };
+}
+
+/* ---------- Regenradar (RainViewer + Karte von OpenStreetMap/CARTO, ohne Schlüssel) ---------- */
+let radarTimer = null;
+function lonLatToPx(lon, lat, z) {
+  const n = 256 * 2 ** z, r = lat * Math.PI / 180;
+  return [(lon + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
+}
+async function rainSoon(lat, lon) {
+  // Regen in den nächsten 2 Stunden (Viertelstunden-Vorhersage von Open-Meteo / DWD)
+  const u = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&minutely_15=precipitation&forecast_minutely_15=10&timezone=Europe%2FBerlin`;
+  const j = await (await fetch(u)).json();
+  const t = j.minutely_15?.time || [], p = j.minutely_15?.precipitation || [];
+  const now = Date.now();
+  const rows = t.map((x, k) => ({ at: new Date(x), mm: p[k] || 0 })).filter(r => r.at.getTime() > now - 15 * 60e3).slice(0, 9);
+  const first = rows.findIndex(r => r.mm >= 0.1);
+  if (first < 0) return ['dry', 'In den nächsten zwei Stunden bleibt es trocken.'];
+  if (first === 0) { const end = rows.findIndex(r => r.mm < 0.1); return ['rain', end > 0 ? `Gerade regnet es. Voraussichtlich bis etwa ${hm(rows[end].at)} Uhr.` : 'Gerade regnet es, und es bleibt vorerst nass.']; }
+  return ['soon', `Regen kommt voraussichtlich gegen ${hm(rows[first].at)} Uhr.`];
+}
+async function renderRadar() {
+  const t = tileOf('regenradar');
+  if (!t?.active || (isParent() && !tileVisible(t))) { location.hash = '#/'; return; }
+  const F = t.fields || {}, lat = +F.lat || 52.1253, lon = +F.lon || 7.3936;
+  app().innerHTML = header(t.title || 'Regenradar', '#/') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>${IC.umbrella} Regnet es gleich?</h1>
+    <div class="card raintext" id="rtx"><span class="muted">Vorhersage wird geladen …</span></div>
+    <div class="radar" id="radar"><div class="rmap"></div><div class="rlayer"></div><span class="rdot" title="${esc(F.place || '')}"></span><span class="rtime" id="rtime"></span></div>
+    <p class="muted" style="font-size:.8em">Regen der letzten zwei Stunden, alle 10 Minuten. Je dunkler, desto stärker. ${esc(F.place || '')} ist der Punkt in der Mitte.
+    Karte © OpenStreetMap-Mitwirkende, © CARTO · Radar: RainViewer · Vorhersage: Open-Meteo/DWD</p>
+  </div></main>`;
+  bindHeader();
+  rainSoon(lat, lon).then(([k, txt]) => { const el = $('#rtx'); if (el) { el.className = 'card raintext ' + k; el.innerHTML = `<span class="rbig">${k === 'dry' ? '☀️' : k === 'soon' ? '🌦️' : '🌧️'}</span><b>${esc(txt)}</b>`; } })
+    .catch(() => { const el = $('#rtx'); if (el) el.innerHTML = '<span class="muted">Die Vorhersage ist gerade nicht abrufbar.</span>'; });
+  const box = $('#radar'); const W = box.clientWidth || 600, H = box.clientHeight || 420;
+  const Z = 8; // Grundkarte Zoom 8, Radar Zoom 7 (doppelt so groß gezeichnet)
+  const [cx, cy] = lonLatToPx(lon, lat, Z);
+  const x0 = cx - W / 2, y0 = cy - H / 2;
+  const sub = 'abcd';
+  let html = '';
+  for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + W) / 256); tx++)
+    for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + H) / 256); ty++)
+      html += `<img src="https://${sub[(tx + ty) & 3]}.basemaps.cartocdn.com/rastertiles/voyager/${Z}/${tx}/${ty}.png" style="left:${tx * 256 - x0}px;top:${ty * 256 - y0}px" alt="">`;
+  box.querySelector('.rmap').innerHTML = html;
+  clearInterval(radarTimer);
+  try {
+    const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
+    const frames = (j.radar?.past || []).slice(-12);
+    if (!frames.length) throw new Error('keine Daten');
+    const layer = box.querySelector('.rlayer');
+    layer.innerHTML = frames.map((f, k) => {
+      let s = '';
+      for (let tx = Math.floor(x0 / 512); tx <= Math.floor((x0 + W) / 512); tx++)
+        for (let ty = Math.floor(y0 / 512); ty <= Math.floor((y0 + H) / 512); ty++)
+          s += `<img src="${esc(j.host)}${esc(f.path)}/256/7/${tx}/${ty}/2/1_1.png" style="left:${tx * 512 - x0}px;top:${ty * 512 - y0}px;width:512px;height:512px" alt="">`;
+      return `<div class="rframe" data-t="${f.time}" style="opacity:${k === frames.length - 1 ? 1 : 0}">${s}</div>`;
+    }).join('');
+    const fr = [...layer.children]; let k = fr.length - 1, pause = 0;
+    const show = () => { fr.forEach((el, n) => el.style.opacity = n === k ? 1 : 0); const tm = $('#rtime'); if (tm) tm.textContent = hm(+fr[k].dataset.t * 1000) + ' Uhr'; };
+    show();
+    radarTimer = setInterval(() => {
+      if (!document.body.contains(layer)) return clearInterval(radarTimer);
+      if (pause-- > 0) return;
+      k = (k + 1) % fr.length; if (k === fr.length - 1) pause = 4;
+      show();
+    }, 600);
+  } catch (e) { const tm = $('#rtime'); if (tm) tm.textContent = 'Radar gerade nicht abrufbar'; }
+}
+
+/* ---------- Große Wetterkarte (nach Thomas' Home-Assistant-Vorlage, im Butler-Design) ---------- */
+function wxKind(code, day = 1) {
+  if ([0].includes(code)) return day ? 'sun' : 'moon';
+  if ([1, 2].includes(code)) return day ? 'partly' : 'partlynight';
+  if (code === 3) return 'cloud';
+  if ([45, 48].includes(code)) return 'fog';
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return 'snow';
+  if ([95, 96, 99].includes(code)) return 'storm';
+  if (code >= 51) return 'rain';
+  return 'cloud';
+}
+// Animierte Symbole: Sonne strahlt, Wolken ziehen, Regen fällt, Schnee rieselt
+function wxIcon(kind, size = 120) {
+  const sun = (cx, cy, r) => `<g class="a-sun"><circle cx="${cx}" cy="${cy}" r="${r}" fill="#FFB400"/><g class="a-rays" style="transform-origin:${cx}px ${cy}px" stroke="#FFB400" stroke-width="4" stroke-linecap="round">${[0, 45, 90, 135, 180, 225, 270, 315].map(a => { const rad = a * Math.PI / 180; return `<line x1="${cx + Math.cos(rad) * (r + 7)}" y1="${cy + Math.sin(rad) * (r + 7)}" x2="${cx + Math.cos(rad) * (r + 14)}" y2="${cy + Math.sin(rad) * (r + 14)}"/>`; }).join('')}</g></g>`;
+  const moon = `<path class="a-float" d="M62 22a26 26 0 1 0 22 38A22 22 0 0 1 62 22z" fill="#F5C84C"/>`;
+  const cloud = (cls = 'a-drift', fill = 'var(--wxcloud)', dx = 0, dy = 0) => `<g class="${cls}"><path transform="translate(${dx} ${dy})" d="M30 82h50a16 16 0 0 0 0-32 22 22 0 0 0-42-6A16 16 0 0 0 30 82z" fill="${fill}" stroke="var(--wxcloudline)" stroke-width="2"/></g>`;
+  const drops = `<g class="a-rain" stroke="#2E86DE" stroke-width="4" stroke-linecap="round"><line x1="40" y1="90" x2="36" y2="100"/><line x1="58" y1="90" x2="54" y2="100" style="animation-delay:.3s"/><line x1="76" y1="90" x2="72" y2="100" style="animation-delay:.6s"/></g>`;
+  const flakes = `<g class="a-snow" fill="#7FB3E6"><circle cx="40" cy="94" r="3.5"/><circle cx="58" cy="94" r="3.5" style="animation-delay:.5s"/><circle cx="76" cy="94" r="3.5" style="animation-delay:1s"/></g>`;
+  const bolt = `<path class="a-flash" d="M60 84l-8 14h8l-5 14 14-18h-8l6-10z" fill="#FFB400"/>`;
+  const fog = `<g class="a-fog" stroke="var(--wxcloudline)" stroke-width="5" stroke-linecap="round"><line x1="22" y1="88" x2="98" y2="88"/><line x1="30" y1="100" x2="90" y2="100" style="animation-delay:.8s"/></g>`;
+  const body = {
+    sun: sun(60, 60, 22),
+    moon,
+    partly: sun(44, 42, 17) + cloud('a-drift', 'var(--wxcloud)', 8, 4),
+    partlynight: `<g transform="translate(-14 -14) scale(.8)">${moon}</g>` + cloud('a-drift', 'var(--wxcloud)', 8, 4),
+    cloud: cloud('a-drift2', 'var(--wxcloud2)', -12, -12) + cloud(),
+    fog: cloud('a-drift', 'var(--wxcloud)', 0, -10) + fog,
+    rain: cloud('a-drift', 'var(--wxcloud2)', 0, -14) + drops,
+    snow: cloud('a-drift', 'var(--wxcloud)', 0, -14) + flakes,
+    storm: cloud('a-drift', 'var(--wxcloud2)', 0, -18) + bolt
+  }[kind] || cloud();
+  return `<svg class="wxi" viewBox="0 0 120 120" width="${size}" height="${size}" aria-hidden="true">${body}</svg>`;
+}
+let clockTimer = null;
+function tickClock() {
+  const c = $('#wxclock'); if (!c) return clearInterval(clockTimer);
+  c.textContent = new Date().toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+  const d = $('#wxdate'); if (d) d.textContent = new Date().toLocaleDateString('de-DE', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric' });
+}
+let wxBigCache = null;
+async function loadWeatherBig(el) {
+  if (!el) return;
+  const { lat, lon, place } = el.dataset;
+  try {
+    if (!wxBigCache || wxBigCache.key !== lat + lon || wxBigCache.until < Date.now()) {
+      const u = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Europe%2FBerlin&forecast_days=5&forecast_hours=12`;
+      wxBigCache = { key: lat + lon, until: Date.now() + 20 * 60e3, j: await (await fetch(u)).json() };
+    }
+    const j = wxBigCache.j, c = j.current, h = j.hourly, d = j.daily;
+    const nowH = new Date().getHours();
+    const hours = h.time.map((t, k) => ({ t, temp: Math.round(h.temperature_2m[k]), kind: wxKind(h.weather_code[k], h.is_day[k]) }))
+      .filter(x => new Date(x.t).getTime() > Date.now() - 3600e3).slice(1, 8);
+    const days = d.time.map((t, k) => ({ t, code: d.weather_code[k], max: Math.round(d.temperature_2m_max[k]), min: Math.round(d.temperature_2m_min[k]) }));
+    const lo = Math.min(...days.map(x => x.min)), hi = Math.max(...days.map(x => x.max)), span = Math.max(1, hi - lo);
+    const pct = v => Math.round((v - lo) / span * 100);
+    const cur = Math.round(c.temperature_2m);
+    const color = v => v <= 0 ? '#7FB3E6' : v <= 8 ? '#6CC3D5' : v <= 16 ? '#7CCB9B' : v <= 24 ? '#F2C14E' : '#F28B50';
+    el.innerHTML = `<div class="wxtop"><div class="wxbigic">${wxIcon(wxKind(c.weather_code, c.is_day), 132)}</div>
+      <div class="wxclockbox"><div class="wxnowline"><span>🌡️ ${cur}°C</span><span>${esc(wxOf(c.weather_code)[2])}</span></div>
+      <div class="wxclock" id="wxclock"></div><div class="wxdate">${IC.cal}<span id="wxdate"></span></div></div></div>
+      <div class="wxhours"><div class="wxh"><small>Jetzt</small>${wxIcon(wxKind(c.weather_code, c.is_day), 40)}<b>${cur}°C</b></div>${hours.map(x => `<div class="wxh"><small>${x.t.slice(11, 16)}</small>${wxIcon(x.kind, 40)}<b>${x.temp}°C</b></div>`).join('')}</div>
+      <div class="wxdaylist">${days.map((x, k) => `<div class="wxd"><span class="wxdn">${k === 0 ? 'Heute' : esc(new Date(x.t + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short' }).replace('.', ''))}</span>
+        ${wxIcon(wxKind(x.code), 34)}<span class="wxmin">${x.min}°C</span>
+        <span class="wxbar"><i style="left:${pct(x.min)}%;right:${100 - pct(x.max)}%;background:linear-gradient(90deg,${color(x.min)},${color(x.max)})"></i>${k === 0 ? `<em style="left:${Math.min(100, Math.max(0, pct(cur)))}%"></em>` : ''}</span>
+        <span class="wxmax">${x.max}°C</span></div>`).join('')}</div>
+      ${place ? `<small class="muted wxplace">${esc(place)}</small>` : ''}`;
+    tickClock(); clearInterval(clockTimer); clockTimer = setInterval(tickClock, 15000);
+    void nowH;
+  } catch (e) { el.innerHTML = '<span class="muted">Das Wetter ist gerade nicht abrufbar.</span>'; }
+}
+
+/* ---------- Ort suchen (für Wetter und Regenradar im Admin) ---------- */
+async function geoSearch(term) {
+  const j = await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(term)}&count=6&language=de&format=json`)).json();
+  return (j.results || []).map(r => ({ name: r.name, sub: [r.postcodes?.[0], r.admin3 || r.admin2, r.admin1].filter(Boolean).join(', '), lat: Math.round(r.latitude * 1e4) / 1e4, lon: Math.round(r.longitude * 1e4) / 1e4 }));
+}
+function bindGeo(d, pre) {
+  d.addEventListener('click', async e => {
+    const pick = e.target.closest('[data-geo]');
+    if (pick) { d.querySelector('#' + pre + '_place').value = pick.dataset.name; d.querySelector('#' + pre + '_lat').value = pick.dataset.lat; d.querySelector('#' + pre + '_lon').value = pick.dataset.lon; d.querySelector('#' + pre + '_res').innerHTML = `<span class="pill ok">${IC.tick} ${esc(pick.dataset.name)} übernommen</span>`; return; }
+    if (!e.target.closest('[data-geosearch]')) return;
+    const box = d.querySelector('#' + pre + '_res');
+    box.innerHTML = '<span class="muted">Suche läuft …</span>';
+    try {
+      const res = await geoSearch(d.querySelector('#' + pre + '_place').value.trim());
+      box.innerHTML = res.length ? res.map(r => `<button type="button" class="chip" data-geo data-name="${esc(r.name)}" data-lat="${r.lat}" data-lon="${r.lon}">${esc(r.name)} <small class="muted">${esc(r.sub)}</small></button>`).join('') : '<span class="muted">Nichts gefunden.</span>';
+    } catch { box.innerHTML = '<span class="muted">Suche gerade nicht möglich.</span>'; }
+  });
+}
+const geoFields = (pre, F, defPlace = 'Borghorst') => `<label class="f" for="${pre}_place">Ort</label>
+  <div class="row"><input class="in-f grow" id="${pre}_place" value="${esc(F.place || defPlace)}"><button type="button" class="btn sec" data-geosearch>Ort suchen</button></div>
+  <div class="chips" id="${pre}_res" style="margin-top:8px"></div>
+  <div class="row" style="margin-top:8px"><input class="in-f grow" id="${pre}_lat" value="${esc(F.lat ?? 52.1253)}" aria-label="Breitengrad"><input class="in-f grow" id="${pre}_lon" value="${esc(F.lon ?? 7.3936)}" aria-label="Längengrad"></div>
+  <small class="muted">Ort eintippen und „Ort suchen“ drücken, dann den richtigen Treffer antippen.</small>`;
+
+function stationRow(st = {}) {
+  return `<div class="strow card" ${st.img ? `data-img="${esc(st.img)}"` : ''}><div class="row"><span class="sic">${st.img ? `<img src="${esc(st.img)}" alt="">` : IC.radio}</span>
+    <input class="in-f grow" data-sn maxlength="40" placeholder="Name, z. B. WDR 4" value="${esc(st.name || '')}"></div>
+    <input class="in-f" data-su placeholder="https://…" value="${esc(st.url || '')}" style="margin-top:8px">
+    <div class="row" style="margin-top:8px"><label class="btn ghost small filebtn">${IC.cam} Bild<input type="file" accept="image/*" data-stimg hidden></label>
+    <button type="button" class="btn ghost small" data-sttest>Probehören</button><button type="button" class="btn ghost small" data-strm>Entfernen</button></div></div>`;
+}
+function bindStations(d) {
+  const test = new Audio();
+  d.addEventListener('close', () => { test.pause(); test.removeAttribute('src'); });
+  d.addEventListener('click', e => {
+    if (e.target.closest('[data-addst]')) { d.querySelector('#stl').insertAdjacentHTML('beforeend', stationRow()); return; }
+    const row = e.target.closest('.strow'); if (!row) return;
+    if (e.target.closest('[data-strm]')) { row.remove(); return; }
+    if (e.target.closest('[data-sttest]')) {
+      const b = e.target.closest('[data-sttest]');
+      if (!test.paused) { test.pause(); b.textContent = 'Probehören'; return; }
+      test.src = row.querySelector('[data-su]').value.trim();
+      test.play().then(() => { b.textContent = 'Stopp'; }).catch(() => toast('Dieser Stream lässt sich nicht abspielen.', true));
+    }
+  });
+  d.addEventListener('change', async e => {
+    const inp = e.target.closest('[data-stimg]'); const f = inp?.files[0]; if (!f) return;
+    const row = inp.closest('.strow');
+    try { const url = await blobToDataURL(await shrinkImage(f, 200, true)); row.dataset.img = url; row.querySelector('.sic').innerHTML = `<img src="${esc(url)}" alt="">`; } catch (err) { fail(err); }
+  });
+}
+
+/* ---------- Admin: Anzeigenamen von Oma und Opa ---------- */
+async function adminNames() {
+  cache.names = null; cache.groups = null; await groups();
+  const N = cache.names = await q(sb.from('senior_names').select('*'));
+  const P = parentsList(), G = cache.groups;
+  const helpers = Object.values(cache.people).filter(p => p.active && p.role !== 'eltern').sort((a, b) => a.display_name.localeCompare(b.display_name, 'de'));
+  const cell = (s, g) => esc(N.find(n => n.senior === s && n.group_id === g)?.name || '');
+  app().innerHTML = header('Anzeigenamen', '#/admin') + `<main class="wrap" style="max-width:900px"><div class="stack">
+    <h1>Wie heißen Oma und Opa?</h1>
+    <p class="muted">Je nach Gruppe heißen ${P.map(p => esc(p.display_name)).join(' und ') || 'Oma und Opa'} anders, zum Beispiel für die Kinder „Mama“ und „Papa“, für die Enkel „Oma“ und „Opa“. Leer lassen heißt: der normale Name. Das gilt in der App und in den Mitteilungen aufs Handy. Ist jemand in mehreren Gruppen, zählt zuerst die Gruppe (Kinder, Enkelkinder …), dann die Familie.</p>
+    ${P.length ? `<div class="card" style="overflow-x:auto"><table class="ntable"><thead><tr><th>Gruppe</th>${P.map(p => `<th>${esc(p.display_name)}</th>`).join('')}</tr></thead>
+      <tbody>${G.map(g => `<tr><td><b>${esc(g.name)}</b><br><small class="muted">${g.kind === 'familie' ? 'Familie' : 'Gruppe'}${groupFilled(g) ? '' : ' · noch leer'}</small></td>${P.map(p => `<td><input class="in-f" data-s="${p.id}" data-g="${g.id}" maxlength="40" value="${cell(p.id, g.id)}" placeholder="${esc(p.display_name)}"></td>`).join('')}</tr>`).join('')}</tbody></table>
+      <button class="btn" data-savegroups style="margin-top:14px">Speichern</button></div>
+    <div class="card stack"><h2>Für einzelne Personen</h2><p class="muted">Geht vor der Gruppe, zum Beispiel wenn ein Enkel „Omi“ sagt.</p>
+      ${N.filter(n => n.person).map(n => `<div class="row"><span class="grow"><b>${esc(name(n.person))}</b> sagt zu ${esc(cache.people[n.senior]?.display_name || '?')}: <b>„${esc(n.name)}“</b></span><button class="btn ghost small" data-delname="${n.id}">Entfernen</button></div>`).join('') || '<p class="muted">Noch keine.</p>'}
+      <div class="row"><select class="in-f" id="np" style="width:auto">${helpers.map(p => `<option value="${p.id}">${esc(p.display_name)}</option>`).join('')}</select>
+        <span>sagt zu</span><select class="in-f" id="ns" style="width:auto">${P.map(p => `<option value="${p.id}">${esc(p.display_name)}</option>`).join('')}</select>
+        <input class="in-f" id="nn" maxlength="40" placeholder="z. B. Omi" style="max-width:180px"><button class="btn sec" data-addname>Hinzufügen</button></div></div>`
+    : '<div class="card empty">Es gibt noch keine Benutzer mit der Rolle Oma/Opa.</div>'}
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if ('savegroups' in b.dataset) {
+        const rows = [...app().querySelectorAll('input[data-g]')].map(i => ({ senior: i.dataset.s, group_id: +i.dataset.g, name: i.value.trim() })).filter(r => r.name);
+        await q(sb.from('senior_names').delete().not('group_id', 'is', null));
+        if (rows.length) await q(sb.from('senior_names').insert(rows));
+        toast('Gespeichert.'); cache.names = null; return route(true);
+      }
+      if ('addname' in b.dataset) {
+        const v = $('#nn').value.trim(); if (!v) return toast('Bitte einen Namen eintippen.', true);
+        await q(sb.from('senior_names').delete().eq('senior', $('#ns').value).eq('person', $('#np').value));
+        await q(sb.from('senior_names').insert({ senior: $('#ns').value, person: $('#np').value, name: v }));
+        toast('Gespeichert.'); cache.names = null; return route(true);
+      }
+      if (b.dataset.delname) { await q(sb.from('senior_names').delete().eq('id', +b.dataset.delname)); cache.names = null; return route(true); }
+    } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Admin: Mitteilungstexte pro Kachel ---------- */
+const PUSH_DEFAULT = { einkauf: '{Name} hat einen Einkaufszettel geschrieben 🛒', fahrt: '{Name} sucht eine Mitfahrgelegenheit 🚗', arzt: '{Name} hat eine Bitte rund um Arzt und Apotheke 💊', technik: '{Name} hat eine Frage zur Technik 📱', defekt: 'Bei {Name} ist etwas kaputt 🔧', besuch: '{Name} möchte etwas mit dir besprechen ☕', termine: '{Name} sucht eine Fahrt zum Termin 🚗', einladung: '💌 {Name} lädt ein: {Titel}' };
+const pushDefault = t => PUSH_DEFAULT[t.key] || '{Name} hat eine Anfrage: {Titel}';
+const pushTiles = () => (cache.tiles || []).filter(t => ['anfrage', 'einkauf', 'termine', 'einladung'].includes(t.kind));
+async function adminTexts() {
+  cache.tiles = null; await tiles();
+  const P = parentsList(), ex = P[0]?.display_name || 'Agnes';
+  const T = pushTiles();
+  const prev = (tpl, t) => esc(String(tpl || '').replaceAll('{Name}', ex).replaceAll('{Titel}', t.kind === 'einkauf' ? 'Einkauf' : 'Beispiel'));
+  app().innerHTML = header('Mitteilungstexte', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Mitteilungstexte</h1>
+    <p class="muted">So lautet die Mitteilung aufs Handy, wenn eine neue Anfrage kommt. <b>{Name}</b> wird durch den Namen ersetzt (je nach Empfänger z. B. „Mama“ oder „Oma“), <b>{Titel}</b> durch das, worum es geht. Darunter steht in der Mitteilung immer der Titel.</p>
+    <div class="card stack">${T.map(t => `<div class="ptxt"><label class="f" for="pt_${esc(t.key)}">${IC[t.icon] || IC.sonst} ${esc(t.title)}${t.active ? '' : ' <small class="muted">(Kachel aus)</small>'}</label>
+      <div class="row"><input class="in-f grow" id="pt_${esc(t.key)}" data-key="${esc(t.key)}" maxlength="120" value="${esc(t.fields?.push || pushDefault(t))}"><button type="button" class="btn ghost small" data-def="${esc(t.key)}">Standard</button></div>
+      <small class="muted">Beispiel: „<span data-prev="${esc(t.key)}">${prev(t.fields?.push || pushDefault(t), t)}</span>“</small></div>`).join('')}
+      <div class="ptxt"><label class="f">${IC.notfall} Notfall</label><div class="code">🚨 NOTFALL: {Name} · {Name} braucht sofort Hilfe! Bitte melden.</div><small class="muted">Bleibt fest, damit ein Notfall immer sofort auffällt.</small></div>
+      <button class="btn" data-save style="align-self:flex-start">Speichern</button></div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().oninput = e => { const i = e.target.closest('[data-key]'); if (i) { const t = T.find(x => x.key === i.dataset.key); app().querySelector(`[data-prev="${i.dataset.key}"]`).innerHTML = prev(i.value, t); } };
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.def) { const i = $('#pt_' + b.dataset.def); i.value = pushDefault(T.find(x => x.key === b.dataset.def)); i.dispatchEvent(new Event('input', { bubbles: true })); return; }
+    if (!('save' in b.dataset)) return;
+    try {
+      for (const t of T) {
+        const v = $('#pt_' + t.key).value.trim() || pushDefault(t);
+        if (v !== t.fields?.push) await q(sb.from('tiles').update({ fields: { ...(t.fields || {}), push: v } }).eq('key', t.key));
+      }
+      toast('Gespeichert.'); cache.tiles = null; route(true);
+    } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Admin: Verstärkter Notfall-Alarm ---------- */
+async function adminAlarm() {
+  cache.settings = null; await settings();
+  const secs = await q(sb.from('secrets').select('*').in('key', ['ha_webhook', 'ha_hook_id']));
+  const url = secs.find(x => x.key === 'ha_webhook')?.value || '';
+  // Die Webhook-Kennung bleibt gleich, damit der kopierte Text zur Adresse passt
+  let hookId = url.match(/webhook\/([A-Za-z0-9_-]+)/)?.[1] || secs.find(x => x.key === 'ha_hook_id')?.value;
+  if (!hookId) { hookId = 'butler-notfall-' + rid() + rid(); await q(sb.from('secrets').upsert({ key: 'ha_hook_id', value: hookId })); }
+  const withPhone = Object.values(cache.people).filter(p => p.active && p.phone && p.role !== 'eltern');
+  const to = setting('alarm_sms_to', []) || [];
+  const sw = (k, l, sub) => `<label class="check"><input type="checkbox" data-set="${k}" ${setting(k, false) ? 'checked' : ''}> <span>${l}${sub ? `<br><small class="muted">${sub}</small>` : ''}</span></label>`;
+  const yaml = `automation:
+  - alias: "Butler Notfall"
+    trigger:
+      - platform: webhook
+        webhook_id: "${hookId}"
+        allowed_methods: [POST]
+        local_only: false
+    action:
+      - choose:
+          - conditions: "{{ trigger.json.ereignis in ['notfall', 'test'] }}"
+            sequence:
+              - service: notify.alexa_media
+                data:
+                  target: [media_player.echo_show]   # deine Echo-Geräte
+                  message: "{{ trigger.json.text }}"
+                  data: { type: announce }
+              - service: light.turn_on
+                target: { entity_id: light.flur }      # deine Lampe
+                data: { color_name: red, brightness: 255, flash: long }
+          - conditions: "{{ trigger.json.ereignis in ['uebernommen', 'ende'] }}"
+            sequence:
+              - service: notify.alexa_media
+                data:
+                  target: [media_player.echo_show]
+                  message: "{{ trigger.json.text }}"
+                  data: { type: announce }`;
+  app().innerHTML = header('Notfall-Alarm', '#/admin') + `<main class="wrap" style="max-width:820px"><div class="stack">
+    <h1>Verstärkter Notfall-Alarm</h1>
+    <p class="muted">Die normale Mitteilung aufs Handy bleibt immer. Ist ein iPhone stumm geschaltet oder im Fokus-Modus, bleibt sie aber leise. Dafür gibt es hier zwei zusätzliche Wege. Der Butler ersetzt keinen Hausnotruf.</p>
+    <div class="card stack">${sw('alarm_plus_on', '<b>Verstärkten Alarm einschalten</b>', 'Schaltet beide Wege unten frei. Aus = nur die normale Mitteilung.')}</div>
+    <div class="card stack"><h2>1. Home Assistant (kostenlos, empfohlen)</h2>
+      <p>Beim Notfall schickt der Butler eine Nachricht an Home Assistant. Dort löst eine Automation zum Beispiel eine <b>Alexa-Durchsage auf allen Echos</b> aus und lässt eine <b>Lampe rot blinken</b>. Wenn jemand übernimmt oder Entwarnung gibt, kommt eine zweite Nachricht.</p>
+      <ol><li>In Home Assistant unter <b>Einstellungen → Automationen</b> eine neue Automation anlegen, oben rechts <b>⋮ → In YAML bearbeiten</b>, den Text unten einfügen und Echo- und Lampen-Namen anpassen. (Für die Durchsage braucht es „Alexa Media Player“ aus HACS.)</li>
+      <li>Die Webhook-Adresse unten eintragen. Sie lautet <b>https://DEINE-HOME-ASSISTANT-ADRESSE/api/webhook/${esc(hookId)}</b>. Home Assistant muss dafür aus dem Internet erreichbar sein (z. B. über Nabu Casa: die Adresse steht unter Einstellungen → Home Assistant Cloud).</li>
+      <li>Auf <b>Test schicken</b> tippen. Dann sollte Alexa „Das ist ein Test vom Butler“ sagen.</li></ol>
+      <div class="code" style="white-space:pre;overflow-x:auto;word-break:normal">${esc(yaml)}</div>
+      <button class="btn ghost small" data-copy style="align-self:flex-start">Text kopieren</button>
+      <label class="f" for="hw">Webhook-Adresse</label><input class="in-f" id="hw" value="${esc(url)}" placeholder="https://….ui.nabu.casa/api/webhook/${esc(hookId)}" autocomplete="off">
+      <div class="row"><button class="btn" data-savehook>Speichern</button><button class="btn sec" data-test ${url ? '' : 'disabled'}>Test schicken</button></div>
+      <small class="muted">Die Adresse sieht nur der Admin. Sie wird nirgends angezeigt.</small></div>
+    <div class="card stack"><h2>2. SMS oder Anruf (kostet ein paar Cent)</h2>
+      <p>Ein Anruf klingelt auch, wenn das Handy auf lautlos steht (wenn der Anrufer als Favorit gespeichert ist bzw. „Wiederholte Anrufe“ erlaubt sind). Das geht über den Dienst <b>Twilio</b> (Konto nötig, ca. 8 Cent pro SMS, ca. 15 Cent pro Anruf).</p>
+      ${sw('alarm_sms_on', 'SMS beim Notfall schicken')}
+      ${sw('alarm_call_on', 'Beim Notfall anrufen (Ansage)')}
+      <label class="f">An wen?</label>
+      ${withPhone.length ? withPhone.map(p => `<label class="check"><input type="checkbox" name="smsto" value="${p.id}" ${to.includes(p.id) ? 'checked' : ''}> ${esc(p.display_name)} <small class="muted">${esc(p.phone)}</small></label>`).join('') + `<button class="btn sec small" data-saveto style="align-self:flex-start">Empfänger speichern</button>`
+        : '<p class="muted">Noch niemand hat eine Telefonnummer. Die trägst du unter Benutzer und Familien ein.</p>'}
+      <details><summary><b>So richtest du Twilio ein</b></summary><ol>
+        <li>Auf <b>twilio.com</b> ein Konto anlegen und eine Telefonnummer kaufen (ca. 1 € im Monat).</li>
+        <li>In Supabase: <b>Edge Functions → Secrets</b> drei Einträge anlegen: <b>TWILIO_ACCOUNT_SID</b>, <b>TWILIO_AUTH_TOKEN</b> (beide aus der Twilio-Übersicht) und <b>TWILIO_FROM</b> (deine Twilio-Nummer, z. B. +4915112345678).</li>
+        <li>Die Schlüssel nie in einen Chat kopieren. Ohne die drei Einträge wird nichts verschickt und nichts kostet Geld.</li></ol></details></div>
+  </div></main>` + tabs('admin');
+  bindHeader();
+  app().onchange = async e => {
+    const c = e.target.closest('[data-set]'); if (!c) return;
+    try { await q(sb.from('settings').upsert({ key: c.dataset.set, value: c.checked })); cache.settings = null; await settings(); toast('Gespeichert.'); } catch (err) { fail(err); }
+  };
+  app().onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if ('copy' in b.dataset) { await navigator.clipboard.writeText(yaml); toast('Kopiert.'); }
+      if ('savehook' in b.dataset) {
+        const v = $('#hw').value.trim();
+        if (v && !/^https?:\/\/\S+$/.test(v)) return toast('Die Adresse muss mit https:// beginnen.', true);
+        if (v) await q(sb.from('secrets').upsert({ key: 'ha_webhook', value: v })); else await q(sb.from('secrets').delete().eq('key', 'ha_webhook'));
+        toast('Gespeichert.'); route(true);
+      }
+      if ('test' in b.dataset) { const ok = await rpc('admin_test_alarm'); toast(ok ? 'Test verschickt. Hat Alexa etwas gesagt?' : 'Konnte nicht verschickt werden.', !ok); }
+      if ('saveto' in b.dataset) {
+        const ids = [...app().querySelectorAll('input[name=smsto]:checked')].map(i => i.value);
+        await q(sb.from('settings').upsert({ key: 'alarm_sms_to', value: ids })); cache.settings = null; toast('Gespeichert.');
+      }
+    } catch (err) { fail(err); }
   };
 }
 
