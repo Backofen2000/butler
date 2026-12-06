@@ -162,6 +162,10 @@ async function settings() {
   return cache.settings;
 }
 const setting = (k, d = true) => cache.settings?.[k] ?? d;
+// Version 8: Punkte-Bereiche pro Person ausblenden (nur unsichtbar, gesammelt wird weiter)
+const GAME_PARTS = [['punkte', 'Punktestand und Rang'], ['rang', 'Rangliste'], ['danke', 'Danke-Zähler'], ['stempel', 'Stempelkarte'], ['belohn', 'Belohnungen'], ['karten', 'Sammelalbum'], ['abz', 'Abzeichen']];
+const gameHidden = id => (cache.settings?.game_hidden || {})[id] || [];
+const gv = k => !gameHidden(me.id).includes(k);
 const tileOf = k => (cache.tiles || []).find(t => t.key === k);
 const typeTitle = k => tileOf(k)?.title || TYPES[k]?.[0] || 'Aufgabe';
 const typeIcon = k => IC[tileOf(k)?.icon] || IC[k] || IC.sonst;
@@ -625,6 +629,7 @@ async function route(soft, keepY) {
     else if (page === 'profil') await renderProfile();
     else if (page === 'meine') await renderHelper('meine');
     else if (page === 'rangliste') await renderRanking();
+    else if (page === 'tabletten') await renderMedsPage();
     else if (page === 'admin') await renderAdmin(arg);
     else if (page === 'anfragen') await renderParentHome(true);
     else if (page === 'notfall') await renderEmergency(+arg);
@@ -760,8 +765,8 @@ async function renderParentHome(all) {
     ${bigWx ? `<div class="card wxbig" id="wxbig" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
     ${(wx && !bigWx) || waste.length ? `<div class="infos ${bigWx || !wx ? 'one' : ''}">${wx && !bigWx ? `<div class="card wx" id="wx" data-lat="${esc(wx.fields?.lat ?? 52.1253)}" data-lon="${esc(wx.fields?.lon ?? 7.3936)}" data-place="${esc(wx.fields?.place || '')}"><span class="muted">Wetter wird geladen …</span></div>` : ''}
       ${waste.length ? `<a class="card wastecard" href="#/abfall">${IC.trash}<div><b>${esc(fmtDay(waste[0].day + 'T12:00'))}</b><div class="bins">${waste[0].bins.map(b => `<span class="bin" style="--c:${esc(b.color)}">${esc(b.name)}</span>`).join('')}</div></div></a>` : ''}</div>` : ''}
-    ${has('medikamente') ? medCard(meds) : ''}
-    ${parentInvites(myInvs)}
+    ${has('medikamente') && !(today && meds.length) ? medCard(meds) : ''}
+    ${parentInvites(myInvs.filter(i => !(today && dayKey(i.starts_at) === todayKey())))}
     <div class="tiles">${grid.map(t => tileLink(t)).join('')}</div>
     ${photo ? `<div class="row between" style="margin:28px 0 12px"><h2>Neu auf der Fotowand</h2><a class="btn ghost small" href="#/fotos">Alle Fotos</a></div>
       <a class="card photocard" href="#/fotos"><img src="${esc(photo.url)}" alt=""><span>${esc(photo.caption || '')}<small class="muted"> · ${esc(name(photo.created_by))}, ${ago(photo.created_at)}</small></span></a>` : ''}
@@ -1146,13 +1151,13 @@ async function renderHelper(tab) {
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig" style="width:72px;height:72px">${BUTLER}</span><div><h1>${tab === 'meine' ? 'Deine Aufgaben' : `Hallo ${esc(firstName)}!`}</h1>
     <p class="muted">${tab === 'meine' ? (mine.length ? 'Das hast du übernommen. Wenn du fertig bist, tippe auf „Ich bin fertig“. Abhaken macht der Auftraggeber.' : '') : open.length ? `${open.length} ${open.length === 1 ? 'Aufgabe wartet' : 'Aufgaben warten'} auf jemanden.` : 'Gerade ist alles versorgt.'}</p></div></div>
-    ${tab === 'offen' ? installHint() + heartLine(hearts) : ''}
-    ${tab === 'offen' && parentsList().length ? `<div class="row" style="margin:-8px 0 18px"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(name(p.id))).join(' / ')} eintragen</a><a class="btn ghost" href="#/fotos">${IC.cam} Foto teilen</a>${setting('stories_on') ? `<a class="btn ghost" href="#/geschichten">${IC.book} Geschichten sammeln</a>` : ''}</div>` : ''}
-    ${helperInvites(invs)}
+    ${tab === 'offen' ? installHint() + helperInvites(invs) + (hearts.total && gv('danke') ? `<a class="heartline" href="#/rangliste">${IC.heart}<span><b>${hearts.month}</b> ${hearts.month === 1 ? 'Dankeschön' : 'Dankeschöns'} diesen Monat <span class="muted">· insgesamt ${hearts.total}</span></span><span class="go">›</span></a>` : '') : ''}
+    ${tab === 'offen' && parentsList().length ? `<div class="actrow"><a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(name(p.id))).join(' / ')} eintragen</a><a class="sym" href="#/fotos" aria-label="Foto teilen">${IC.cam}<span>Foto</span></a>${setting('stories_on') ? `<a class="sym" href="#/geschichten" aria-label="Geschichten sammeln">${IC.book}<span>Geschichten</span></a>` : ''}</div>` : ''}
     ${toConfirm.length && tab === 'offen' ? `<h2 style="margin:0 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:22px">${toConfirm.map(r => reqCard(r, { from: true })).join('')}</div>` : ''}
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
     <div class="list">${list.length ? list.map(r => reqCard(r, { from: true, thumbs: thumbs(r) })).join('') :
       `<div class="card empty"><span class="fig">${BUTLER}</span>${tab === 'meine' ? 'Du hast gerade nichts übernommen. Schau unter „Offen“.' : 'Alles erledigt. Danke!'}</div>`}</div>
+    ${tab === 'offen' ? helperInvitesLater(invs) : ''}
     ${tab === 'offen' ? `<div class="row between" style="margin:28px 0 12px"><h2>Termine diese Woche</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
       <div class="list">${appts.length ? appts.map(apptCard).join('') : '<div class="card empty">Keine Termine in den nächsten 7 Tagen.</div>'}</div>` : ''}
   </main>` + tabs(tab, { offen: open.length + toConfirm.length + invs.filter(i => !i.replies.some(r => r.profile_id === me.id)).length, meine: busy });
@@ -1267,35 +1272,35 @@ async function renderRanking() {
   const st = { done: done.length, types: done.reduce((a, r) => (a[r.type] = (a[r.type] || 0) + 1, a), {}), jumps: log.filter(l => /Einspring/.test(l.reason)).length, photos: photos.length, cards: own.length, hearts: hearts.total };
   const pending = claims.filter(c => c.status === 'angefragt');
   app().innerHTML = header('Punkte') + `<main class="wrap" style="max-width:760px"><div class="stack">
-    <div class="score"><span class="fig" style="width:72px;height:72px;flex:none">${BUTLER}</span><div class="grow">
+    ${gv('punkte') ? `<div class="score"><span class="fig" style="width:72px;height:72px;flex:none">${BUTLER}</span><div class="grow">
       <div class="num">${monthPts}</div><div>Punkte im ${esc(monthName(rankMonth).split(' ')[0])} · Rang <b>${L.name}</b></div>
       <div class="lvl"><i style="width:${L.pct}%"></i></div>
       <small>Insgesamt ${life} Punkte · ${L.next ? `noch ${L.need} bis ${L.next}` : 'höchster Rang!'}</small></div></div>
-    <p class="muted">Punkte gibt es, wenn der Auftraggeber die Aufgabe abgehakt hat. Wer einspringt, wenn jemand abgeben musste oder eine Aufgabe lange wartet, bekommt 10 Punkte extra. Die Rangliste beginnt jeden Monat neu.</p>
-    ${histOk ? `<div class="chips">${lastMonths(6).map(m => `<button class="chip" data-month="${m}" aria-pressed="${m === rankMonth}">${esc(m === cur ? 'Dieser Monat' : monthName(m))}</button>`).join('')}</div>` : ''}
+    <p class="muted">Punkte gibt es, wenn der Auftraggeber die Aufgabe abgehakt hat. Wer einspringt, wenn jemand abgeben musste oder eine Aufgabe lange wartet, bekommt 10 Punkte extra. Die Rangliste beginnt jeden Monat neu.</p>` : ''}
+    ${gv('rang') ? `${histOk ? `<div class="chips">${lastMonths(6).map(m => `<button class="chip" data-month="${m}" aria-pressed="${m === rankMonth}">${esc(m === cur ? 'Dieser Monat' : monthName(m))}</button>`).join('')}</div>` : ''}
     ${groupsN.length ? groupsN.map(g => {
       const rs = rows.filter(r => r.group_name === g);
       return `<div class="card"><h2>Familie ${esc(g)}</h2>${rs.map((r, i) => `<div class="rank ${r.profile_id === me.id ? 'me' : ''}"><span class="pos ${i === 0 && +r.points > 0 ? 'g1' : ''}">${i + 1}</span>
         <span class="grow"><b>${esc(r.display_name)}</b><br><small class="muted">${r.done} erledigt</small></span><b>${r.points}</b></div>`).join('')}</div>`;
-    }).join('') : `<div class="card empty">Du bist noch keiner Familie zugeordnet. Das macht der Admin.</div>`}
-    ${heartLine(hearts)}
-    <div class="card stack"><div class="row between"><h2>Stempelkarte ${year}</h2><span class="pill ${perMonth[curM] >= goal ? 'ok' : ''}">${perMonth[curM] >= goal ? 'Diesen Monat geschafft!' : `Diesen Monat ${perMonth[curM]} von ${goal}`}</span></div>
+    }).join('') : `<div class="card empty">Du bist noch keiner Familie zugeordnet. Das macht der Admin.</div>`}` : ''}
+    ${gv('danke') ? heartLine(hearts) : ''}
+    ${gv('stempel') ? `<div class="card stack"><div class="row between"><h2>Stempelkarte ${year}</h2><span class="pill ${perMonth[curM] >= goal ? 'ok' : ''}">${perMonth[curM] >= goal ? 'Diesen Monat geschafft!' : `Diesen Monat ${perMonth[curM]} von ${goal}`}</span></div>
       <div class="stamps">${perMonth.map((n, i) => `<div class="stamp ${n >= goal ? 'on' : ''} ${i === curM ? 'cur' : ''}"><span>${n >= goal ? IC.star : i <= curM ? n : ''}</span><small>${new Date(2026, i, 15).toLocaleDateString('de-DE', { month: 'short' }).replace('.', '')}</small></div>`).join('')}</div>
-      <p class="muted">Jeden Monat mit mindestens ${goal} erledigten Aufgaben gibt es einen Stempel.</p></div>
-    ${setting('rewards_on') && (rewardsMine.length || pending.length) ? `<div class="card stack"><div class="row between"><h2>Belohnungen</h2><span class="pill gold">${balance} Punkte frei</span></div>
+      <p class="muted">Jeden Monat mit mindestens ${goal} erledigten Aufgaben gibt es einen Stempel.</p></div>` : ''}
+    ${gv('belohn') && setting('rewards_on') && (rewardsMine.length || pending.length) ? `<div class="card stack"><div class="row between"><h2>Belohnungen</h2><span class="pill gold">${balance} Punkte frei</span></div>
       <p class="muted">Die Belohnungen legen Oma und Opa fest. Beim Einlösen werden die Punkte abgezogen, die Rangliste bleibt gleich.</p>
       ${rewardsMine.map(w => `<div class="reward"><div class="grow"><b>${esc(w.title)}</b><br><small class="muted">${w.points} Punkte</small>
         <div class="track"><i style="width:${Math.min(100, Math.round(balance / w.points * 100))}%"></i></div></div>
         <button class="btn small ${balance >= w.points ? 'ok' : 'ghost'}" data-claim="${w.id}" ${balance >= w.points ? '' : 'disabled'}>Einlösen</button></div>`).join('')}
       ${pending.map(c => `<p class="pill warn">Angefragt: ${esc(c.title)}</p>`).join('')}</div>` : ''}
-    ${setting('cards_on') ? `<div class="card stack"><div class="row between"><h2>Sammelalbum</h2><span class="pill">${own.length} von ${CARDS.length}</span></div>
+    ${gv('karten') && setting('cards_on') ? `<div class="card stack"><div class="row between"><h2>Sammelalbum</h2><span class="pill">${own.length} von ${CARDS.length}</span></div>
       ${[['', 'Grundserie'], ...SEASONS].map(([sk, sl]) => {
         const cs = CARDS.filter(c => (c[4] || '') === sk), nowS = sk && sk === curSeason();
         return `<h3 class="albumh">${esc(sl)}${sk ? ` <small class="muted">${cs.filter(c => own.includes(c[0])).length} von ${cs.length}${nowS ? ' · gibt es gerade' : ''}</small>` : ''}</h3>
         <div class="album">${cs.map(c => { const n = drops.filter(d => d.card === c[0]).length; return n ? `<button class="cd" data-card="${c[0]}" aria-label="${esc(c[1])} groß ansehen">${cardArt(c)}${n > 1 ? `<span class="pill">${n}×</span>` : ''}</button>` : `<div class="cd off"><span>?</span></div>`; }).join('')}</div>`;
       }).join('')}
       <p class="muted">Jede abgehakte Aufgabe mit Punkten bringt eine Karte. Jede Jahreszeit hat eine eigene Serie, die es nur in diesen drei Monaten gibt. Der Goldene Butler ist selten. Tippe auf eine Karte, um sie groß zu sehen.</p></div>` : ''}
-    <div class="card stack"><h2>Abzeichen</h2><p class="muted">Jedes Abzeichen hat drei Stufen: Bronze, Silber und Gold.</p><div class="badges">${BADGES.map(b => badgeHtml(b, st)).join('')}</div></div>
+    ${gv('abz') ? `<div class="card stack"><h2>Abzeichen</h2><p class="muted">Jedes Abzeichen hat drei Stufen: Bronze, Silber und Gold.</p><div class="badges">${BADGES.map(b => badgeHtml(b, st)).join('')}</div></div>` : ''}
   </div></main>` + tabs('rangliste');
   bindHeader();
   const fresh = drops.filter(d => !d.seen);
@@ -1442,7 +1447,10 @@ async function renderAdmin(section) {
   if (section === 'namen') return adminNames();
   if (section === 'texte') return adminTexts();
   if (section === 'alarm') return adminAlarm();
-  app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:900px"><div class="tiles">
+  app().innerHTML = header('Verwalten') + `<main class="wrap" style="max-width:900px">
+    <div class="asearch">${IC.search}<input class="in-f" id="asq" type="search" placeholder="Suchen, z. B. Radio, Notfall, Stempel" autocomplete="off"></div>
+    <p class="muted" id="asnone" hidden>Nichts gefunden.</p>
+    <div class="tiles" id="amain">
     <a class="tile" href="#/admin/benutzer"><span class="ic">${IC.besuch}</span><b>Benutzer und Familien</b><span>Anlegen, Passwort, Führerschein, Gruppen</span></a>
     <a class="tile" href="#/admin/kacheln"><span class="ic">${IC.grid}</span><b>Kacheln und Felder</b><span>Was Oma und Opa sehen, Führerschein, Punkte</span></a>
     <a class="tile" href="#/admin/statistik"><span class="ic">${IC.chart}</span><b>Statistik</b><span>Wer hat was erledigt, pro Monat</span></a>
@@ -1456,16 +1464,28 @@ async function renderAdmin(section) {
     <a class="tile" href="#/admin/aufgaben"><span class="ic">${IC.doc}</span><b>Alle Aufgaben</b><span>Auch erledigte und zurückgezogene</span></a>
     <a class="tile" href="#/admin/medikamente"><span class="ic">${IC.pill}</span><b>Medikamente</b><span>Uhrzeiten für Oma und Opa, heute genommen?</span></a>
     <a class="tile" href="#/termine"><span class="ic">${IC.cal}</span><b>Termine</b><span>Arzttermine eintragen, Fahrdienst</span></a>
+    <a class="tile" href="#/admin/funktionen"><span class="ic">${IC.toggle}</span><b>Weitere Funktionen</b><span>Alte Aufgaben, Zeit-Zeile, Stempelkarte, Anrufknöpfe, Danke-Bonus, Geschichten</span></a>
+    </div>
+    <details class="adv" id="aadv"><summary>Erweiterte Funktionen</summary><div class="tiles">
     <a class="tile" href="#/admin/push"><span class="ic">${IC.bell}</span><b>Benachrichtigungen</b><span>Einmalig einrichten</span></a>
     <a class="tile" href="#/admin/ha"><span class="ic">${IC.home}</span><b>Home Assistant</b><span>Anzeige im Smart Home</span></a>
     <a class="tile" href="#/admin/bilder"><span class="ic">${IC.image}</span><b>Bilder</b><span>Butler, Kacheln und Fotos der Personen austauschen</span></a>
-    <a class="tile" href="#/admin/funktionen"><span class="ic">${IC.toggle}</span><b>Weitere Funktionen</b><span>Alte Aufgaben, Zeit-Zeile, Stempelkarte, Anrufknöpfe, Danke-Bonus, Geschichten</span></a>
     <a class="tile" href="#/admin/namen"><span class="ic">${IC.heart}</span><b>Anzeigenamen</b><span>Mama und Papa, Oma und Opa – je nach Gruppe</span></a>
     <a class="tile" href="#/admin/texte"><span class="ic">${IC.bell}</span><b>Mitteilungstexte</b><span>Was aufs Handy kommt, pro Kachel</span></a>
     <a class="tile" href="#/admin/alarm"><span class="ic">${IC.notfall}</span><b>Notfall-Alarm</b><span>Alexa-Durchsage, Licht, SMS oder Anruf</span></a>
     <a class="tile" href="#/admin/reset"><span class="ic">${IC.trash}</span><b>Zurücksetzen</b><span>Nach dem Testbetrieb: Daten löschen, vorher sichern</span></a>
-  </div></main>` + tabs('admin');
+  </div></details></main>` + tabs('admin');
   bindHeader();
+  // Suchbegriffe, die nicht im Kachel-Text stehen (z. B. einzelne Schalter)
+  const KW = { kacheln: 'radio regenradar wetter einladung einladen einkauf fahrt arzt notfallknopf termine abfall fotos check-in checkin eigene termine kalender', funktionen: 'was steht heute an heute-zeile stempel anruf rückruf danke geschichten fragen check-in zeit alte aufgaben', spiel: 'punkte rangliste sammelkarten karten belohnung pfannkuchen enkel stempel abzeichen', benutzer: 'passwort führerschein gruppe familie person abzeichen sammelkarten stempel punkte ausblenden', alarm: 'sms anruf alexa licht webhook notfall', texte: 'push mitteilung handy', namen: 'mama papa oma opa', medikamente: 'tabletten pille', push: 'mitteilung handy glocke' };
+  const tiles = [...app().querySelectorAll('#amain .tile, #aadv .tile')];
+  tiles.forEach(t => t.dataset.s = (t.textContent + ' ' + (KW[(t.getAttribute('href') || '').split('/').pop()] || '')).toLowerCase());
+  $('#asq').oninput = e => {
+    const v = e.target.value.trim().toLowerCase();
+    let n = 0; tiles.forEach(t => { const ok = !v || t.dataset.s.includes(v); t.hidden = !ok; n += ok; });
+    $('#asnone').hidden = !v || n > 0;
+    if (v) $('#aadv').open = tiles.some(t => !t.hidden && t.closest('#aadv'));
+  };
 }
 
 async function groups() {
@@ -1511,6 +1531,8 @@ function userDialog(p, gs, mineG) {
     <label class="f" for="uby">Geburtsjahr (freiwillig, für Belohnungen „ab 18“)</label><input class="in-f" id="uby" type="number" inputmode="numeric" min="1900" max="${new Date().getFullYear()}" value="${p?.birth_year || ''}" placeholder="z. B. 2012" style="width:140px">
     <label class="check"><input type="checkbox" id="ul" ${p?.has_license ? 'checked' : ''}> Hat Führerschein (darf Fahrdienste übernehmen)</label>
     ${!isNew ? `<label class="check"><input type="checkbox" id="ua" ${p.active ? 'checked' : ''}> Aktiv (darf sich anmelden)</label>` : ''}
+    ${!isNew && p.role !== 'eltern' ? `<label class="f">Was ${esc(p.display_name)} bei „Punkte“ sieht</label><p class="muted" style="margin:0 0 4px">Ausgeschaltet heißt nur unsichtbar. Gesammelt wird im Hintergrund weiter, nach dem Einschalten ist alles da.</p>
+      ${GAME_PARTS.map(([k, l]) => `<label class="check"><input type="checkbox" name="gv" value="${k}" ${gameHidden(p.id).includes(k) ? '' : 'checked'}> ${l}</label>`).join('')}` : ''}
     <label class="f">Familien und Gruppen</label>${gs.map(g => `<label class="check"><input type="checkbox" name="g" value="${g.id}" ${mineG.includes(g.id) ? 'checked' : ''}> ${esc(g.name)} <small class="muted">${g.kind === 'familie' ? 'Familie' : 'Gruppe'}</small></label>`).join('')}
     ${!isNew ? `<hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><div class="row"><button type="button" class="btn sec small" data-pw>Neues Passwort setzen</button>${p.id !== me.id ? `<button type="button" class="btn red small" data-del>Benutzer löschen</button>` : ''}</div>` : ''}
     </div><div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`, bindChips);
@@ -1539,6 +1561,12 @@ function userDialog(p, gs, mineG) {
         if (by !== (p.birth_year || null)) await rpc('admin_set_birth_year', { p_id: p.id, p_year: by });
         await rpc('admin_update_user', { p_id: p.id, p_display_name: d.querySelector('#un').value.trim(), p_role: role, p_has_license: d.querySelector('#ul').checked, p_active: d.querySelector('#ua').checked, p_groups: gIds });
         const ph = d.querySelector('#uph').value.trim() || null;
+        if (d.querySelector('input[name=gv]')) {
+          const off = GAME_PARTS.map(x => x[0]).filter(k => !d.querySelector(`input[name=gv][value=${k}]`).checked);
+          const all = { ...(cache.settings?.game_hidden || {}) };
+          if (off.length) all[p.id] = off; else delete all[p.id];
+          if (JSON.stringify(all) !== JSON.stringify(cache.settings?.game_hidden || {})) { await q(sb.from('settings').upsert({ key: 'game_hidden', value: all })); cache.settings = null; await settings(); }
+        }
         if (ph !== (p.phone || null)) await q(sb.from('profiles').update({ phone: ph }).eq('id', p.id));
       }
       d.close(); toast('Gespeichert.'); cache.people = cache.members = null; myGroupIds = null; route(true);
@@ -1713,6 +1741,14 @@ function medCard(meds) {
     <div class="list" style="margin-top:10px">${meds.map(m => `<button class="med ${m.taken ? 'done' : m.late ? 'late' : ''}" data-med="${m.id}" data-slot="${esc(m.slot)}" data-taken="${m.taken}">
       <span class="t">${esc(m.slot)}</span><span class="grow"><b>${esc(m.name)}</b>${m.dose ? `<br><small>${esc(m.dose)}</small>` : ''}</span>
       <span class="st">${m.taken ? `${IC.tick} Genommen` : 'Genommen?'}</span></button>`).join('')}</div></div>`;
+}
+// Version 8: eigene Seite zum Abhaken (aus „Was steht heute an?“)
+async function renderMedsPage() {
+  const meds = await todaysMeds(me.id);
+  app().innerHTML = header('Tabletten', '#/') + `<main class="wrap" style="max-width:760px">${meds.length ? medCard(meds) : '<div class="card empty">Für heute sind keine Tabletten eingetragen.</div>'}
+    <a class="btn sec wide" href="#/" style="margin-top:16px">Zurück zur Startseite</a></main>`;
+  bindHeader();
+  app().onclick = e => { const b = e.target.closest('[data-med]'); if (b) toggleMed(b).catch(fail); };
 }
 async function toggleMed(b) {
   const taken = b.dataset.taken === 'true';
@@ -3119,13 +3155,27 @@ async function renderInvite(id) {
   };
 }
 // Einladungen auf der Startseite der Helfer
+function helperInvLine(i) {
+  const mine = i.replies.find(r => r.profile_id === me.id), y = i.replies.filter(r => r.answer === 'ja').length;
+  const cnt = `${y} ${y === 1 ? 'kommt' : 'kommen'}`;
+  const sub = mine ? (mine.answer === 'ja' ? '🎉 Du hast zugesagt · ' : 'Du hast abgesagt · ') + cnt : `Von ${esc(name(i.host))} · Kommst du?`;
+  const extra = !mine ? `<a class="pill warn" href="#/einladung/${i.id}">Antworten</a>` : mine.answer === 'nein' ? `<button class="btn ghost small" data-hideinv="${i.id}">Ausblenden</button>` : '';
+  return invLine(i, sub, extra);
+}
+// oben: unbeantwortet oder heute; beantwortet wandert nach unten („Demnächst“)
+const invTop = i => !i.replies.some(r => r.profile_id === me.id) || isToday(i.starts_at);
 function helperInvites(list) {
-  if (!list.length) return '';
-  return `<h2 style="margin:0 0 12px">Einladungen</h2><div class="list" style="margin-bottom:22px">${list.map(i => `<div class="card invmini">
-    <a href="#/einladung/${i.id}" class="invlink">${inviteCard(i)}</a>${myInviteBox(i)}</div>`).join('')}</div>`;
+  const L = list.filter(i => invTop(i) && !hiddenInv().includes(i.id));
+  return L.length ? `<div class="list" style="margin-bottom:12px;gap:8px">${L.map(helperInvLine).join('')}</div>` : '';
+}
+function helperInvitesLater(list) {
+  const L = list.filter(i => !invTop(i) && !hiddenInv().includes(i.id));
+  return L.length ? `<h2 style="margin:24px 0 12px">Demnächst</h2><div class="list" style="gap:8px">${L.map(helperInvLine).join('')}</div>` : '';
 }
 function bindInviteButtons(list) {
   app().onclick = async e => {
+    const h = e.target.closest('[data-hideinv]');
+    if (h) { localStorage.setItem('butler_hidden_inv', JSON.stringify([...hiddenInv(), +h.dataset.hideinv].slice(-50))); toast('Ausgeblendet.'); return route(true, true); }
     const b = e.target.closest('[data-inv]'); if (!b) return;
     const i = list.find(x => x.id === +b.dataset.inv);
     if (i) try { await answerInvite(i, b.dataset.ans); } catch (err) { fail(err); }
@@ -3134,9 +3184,17 @@ function bindInviteButtons(list) {
 // Einladungen auf der Startseite von Oma/Opa
 function parentInvites(list) {
   if (!list.length) return '';
-  return `<div class="row between" style="margin:6px 0 12px"><h2>Ihre Einladungen</h2></div><div class="list" style="margin-bottom:18px">${list.map(i => `<a class="card invrow" href="#/einladung/${i.id}">
-    <span class="invemo" aria-hidden="true">${themeOf(i.theme)[1]}</span><div class="grow"><h3>${esc(i.title)}</h3><div class="meta">${esc(fmtWhen(i.starts_at))}</div>${replySummary(i)}</div></a>`).join('')}</div>`;
+  return `<div class="list" style="margin-bottom:16px;gap:8px">${list.map(i => {
+    const y = i.replies.filter(r => r.answer === 'ja').length, n = i.replies.filter(r => r.answer === 'nein').length;
+    return invLine(i, `Ihre Einladung · ${y} ${y === 1 ? 'kommt' : 'kommen'}${n ? ` · ${n} verhindert` : ''}`); }).join('')}</div>`;
 }
+// Version 8: schmale Einladungszeile, die große Karte kommt erst beim Antippen
+const isToday = d => dayKey(d) === todayKey();
+function invLine(i, sub, extra = '') {
+  return `<div class="invline ${isToday(i.starts_at) ? 'today' : ''}"><a href="#/einladung/${i.id}"><span class="e" aria-hidden="true">${themeOf(i.theme)[1]}</span>
+    <span class="t"><b>${esc(i.title)}</b> · ${isToday(i.starts_at) ? '<b>heute</b>' : esc(new Date(i.starts_at).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' }))}, ${hm(i.starts_at)} Uhr<small>${sub}</small></span><span class="go">›</span></a>${extra}</div>`;
+}
+const hiddenInv = () => { try { return JSON.parse(localStorage.getItem('butler_hidden_inv') || '[]'); } catch { return []; } };
 
 /* ---------- Meine Termine (für Oma und Opa) ---------- */
 async function renderMyAppointments() {
@@ -3192,8 +3250,11 @@ async function todayLine(meds, invs) {
     const done = meds.filter(m => m.taken).length;
     lines.push([IC.pill, done === meds.length ? `Tabletten: <b>alle genommen</b> ✓` : `Tabletten: <b>${done} von ${meds.length}</b> genommen${meds.some(m => m.late) ? ' – bitte nachsehen' : ''}`]);
   }
+  invs.filter(i => dayKey(i.starts_at) === today && pIds.includes(i.host)).forEach(i => { const y = i.replies.filter(r => r.answer === 'ja').length;
+    lines.unshift([`<span class="emo" aria-hidden="true">${themeOf(i.theme)[1]}</span>`, `<b>${hm(i.starts_at)} Uhr</b> ${esc(i.title)} · ${y} ${y === 1 ? 'kommt' : 'kommen'}`]); });
   if (!lines.length) lines.push([IC.sun, 'Heute steht nichts Besonderes an. Einen schönen Tag!']);
-  return `<div class="card todayline"><h2>${IC.today} Was steht heute an?</h2><ul>${lines.map(([ic, t]) => `<li>${ic}<span>${t}</span></li>`).join('')}</ul></div>`;
+  const body = `<h2>${IC.today} Was steht heute an?</h2><ul>${lines.map(([ic, t]) => `<li>${ic}<span>${t}</span></li>`).join('')}</ul>`;
+  return meds.length ? `<a class="card todayline tap" href="#/tabletten">${body}<span class="taphint">${IC.pill} Tabletten abhaken ›</span></a>` : `<div class="card todayline">${body}</div>`;
 }
 
 /* ---------- Radio ---------- */

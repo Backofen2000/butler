@@ -541,3 +541,36 @@ body.big #radiobar{bottom:calc(16px + env(safe-area-inset-bottom))}
 @media (prefers-reduced-motion:reduce){.wxi *,.invcard .invemo,.eq i,.rdot{animation:none!important}}
 h1>svg,h2>svg{display:inline-block;width:1em;height:1em;vertical-align:-.12em}
 .radar img{color:transparent}
+
+/* ===================== Version 8: schlanke Übersicht ===================== */
+[hidden]{display:none!important}
+/* Einladung als schmale Zeile */
+.invline{display:flex;align-items:center;gap:8px;border:1.5px solid color-mix(in srgb,#B2456E 35%,var(--line));background:linear-gradient(90deg,color-mix(in srgb,#FFE3EE 70%,var(--card)),var(--card) 70%);border-radius:14px;padding:6px 10px 6px 4px}
+.invline>a:first-child{display:flex;align-items:center;gap:12px;flex:1;color:inherit;text-decoration:none;padding:4px 6px;min-height:44px}
+.invline .e{font-size:26px;line-height:1;flex:none}
+.invline .t{flex:1;line-height:1.3}
+.invline .t small{display:block;color:var(--muted);font-size:.85em}
+.invline .go{color:var(--muted);font-size:22px}
+.invline>.pill{text-decoration:none;flex:none}
+.invline>.btn{flex:none}
+.invline.today{border-color:#B2456E;box-shadow:0 0 0 2px color-mix(in srgb,#B2456E 25%,transparent)}
+/* Danke als Zeile */
+.heartline{display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:12px;background:color-mix(in srgb,#E5322D 8%,var(--card));margin:0 0 12px;font-size:.95em;text-decoration:none;color:inherit;min-height:44px}
+.heartline svg{width:20px;height:20px;color:#E5322D;flex:none}
+.heartline .go{margin-left:auto;color:var(--muted)}
+/* Knöpfe in einer Reihe, Foto/Geschichten als Symbol */
+.actrow{display:flex;gap:10px;align-items:stretch;margin:0 0 18px}
+.actrow .btn{flex:1}
+.sym{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:72px;flex:none;border-radius:12px;background:var(--tint);color:var(--brand);font-size:12px;font-weight:600;min-height:48px;padding:6px 4px;text-decoration:none}
+.sym svg{width:22px;height:22px}
+/* „Was steht heute an?“ antippbar, wenn Tabletten dabei sind */
+a.todayline.tap{display:block;color:inherit;text-decoration:none}
+.todayline .taphint{display:inline-flex;align-items:center;gap:8px;margin-top:12px;padding:8px 14px;border-radius:999px;background:var(--tint);color:var(--brand);font-weight:700}
+.todayline .taphint svg{width:20px;height:20px}
+.todayline li .emo{font-size:22px;width:24px;flex:none;text-align:center}
+/* Admin: Suche und Erweiterte Funktionen */
+.asearch{position:relative;margin:0 0 16px}
+.asearch svg{position:absolute;left:14px;top:50%;width:22px;height:22px;transform:translateY(-50%);color:var(--muted)}
+.asearch input{padding-left:46px}
+details.adv{margin-top:18px;border:1.5px dashed var(--line);border-radius:16px;padding:4px 12px 12px}
+details.adv summary{cursor:pointer;font-weight:700;padding:12px 4px;font-family:"Space Grotesk",sans-serif;font-size:1.1em}
