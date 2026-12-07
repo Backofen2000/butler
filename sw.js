@@ -1,5 +1,5 @@
 /* Butler – Service Worker: Benachrichtigungen und schneller Start */
-const CACHE = 'butler-v8';
+const CACHE = 'butler-v9';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'art.js', 'fragen.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', e => {

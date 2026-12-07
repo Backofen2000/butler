@@ -574,3 +574,66 @@ a.todayline.tap{display:block;color:inherit;text-decoration:none}
 .asearch input{padding-left:46px}
 details.adv{margin-top:18px;border:1.5px dashed var(--line);border-radius:16px;padding:4px 12px 12px}
 details.adv summary{cursor:pointer;font-weight:700;padding:12px 4px;font-family:"Space Grotesk",sans-serif;font-size:1.1em}
+
+/* ===================== Version 9 ===================== */
+/* „Mir geht es gut“ nach dem Drücken nur noch als kleine Zeile */
+.okmini{display:inline-flex;gap:8px;align-items:center;margin:0 0 14px;padding:6px 14px;border-radius:999px;background:var(--okbg);color:var(--ok);font-weight:600;font-size:.95em}
+.okmini svg{width:20px;height:20px}
+/* Regenradar-Zeile und Radio-Knöpfe auf der Startseite */
+.rainline{display:flex;align-items:center;gap:14px;margin-bottom:14px;padding:12px 16px;color:inherit;text-decoration:none;min-height:56px}
+.rainline .remo{font-size:30px;line-height:1;display:grid;place-items:center;width:36px;color:var(--brand)}
+.rainline .remo svg{width:28px;height:28px}
+.rainline .grow{display:flex;flex-direction:column}
+.rainline small{font-size:.8em}
+.rainline .go{color:var(--muted);font-size:24px}
+.rainline.dry{background:var(--okbg);border-color:transparent}
+.rainline.soon{background:var(--warnbg);border-color:transparent}
+.rainline.rain{background:var(--tint);border-color:transparent}
+.radiomini{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px}
+.radiomini .rlab{display:flex;align-items:center;gap:6px;color:var(--brand)}
+.radiomini .rlab svg{width:24px;height:24px}
+.rbtn{display:inline-flex;align-items:center;gap:8px;border:2px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:8px 16px 8px 10px;font:inherit;font-weight:600;min-height:48px;cursor:pointer}
+.rbtn .tri{width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;display:grid;place-items:center;font-size:13px;padding-left:2px}
+.rbtn svg{width:30px;height:30px;padding:6px;border-radius:50%;background:var(--red,#C62828);color:#fff}
+.rbtn.on{border-color:var(--ok);background:var(--okbg)}
+/* Fotowand-Kachel als Diashow */
+.tile{position:relative}
+.tile.hasshow{overflow:hidden;color:#fff;border-color:transparent;background:#1d2430}
+.tile .tshow{position:absolute;inset:0;z-index:0;padding:0;margin:0}
+.tile .tshow img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity 1.6s ease}
+.tile.hasshow::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgb(0 0 0/0) 35%,rgb(0 0 0/.65));z-index:0;pointer-events:none}
+.tile.hasshow>*:not(.tshow){position:relative;z-index:1}
+.tile.hasshow b,.tile.hasshow span:not(.ic):not(.tshow){color:#fff}
+.tile.hasshow .ic{background:rgb(255 255 255/.18);color:#fff;margin-top:auto}
+/* Fotowand: ganzes Bild mit unscharfem Hintergrund, nichts wird abgeschnitten */
+.ph .phbox{position:relative;aspect-ratio:4/3;overflow:hidden;background:var(--alt)}
+.ph .phbox::before{content:"";position:absolute;inset:-24px;background:var(--phbg) center/cover no-repeat;filter:blur(18px) brightness(.9);transform:scale(1.05)}
+.ph .phbox img{position:relative;width:100%;height:100%;object-fit:contain;aspect-ratio:auto;background:none}
+.ph.wait{border:2px dashed var(--warn)}
+.ph.wait .phbox img{opacity:.85}
+.photocard img{object-fit:contain;background:#1d2430}
+dialog.bigdlg{max-width:100vw;max-height:100vh;width:100vw;height:100vh;border-radius:0;background:#000;margin:0}
+dialog.bigdlg::backdrop{background:#000}
+.phbig{position:relative;width:100%;height:100%;display:grid;place-items:center;touch-action:pan-y}
+.phbig img{max-width:100%;max-height:100%;object-fit:contain}
+.phbig .cap{position:absolute;left:0;right:0;bottom:0;padding:18px 24px calc(18px + env(safe-area-inset-bottom));color:#fff;font-size:20px;background:linear-gradient(transparent,rgb(0 0 0/.7))}
+.phbig .sbtn{cursor:pointer}
+/* Ausschnitt wählen beim Hochladen */
+.cropwrap{position:relative;margin-top:10px;line-height:0;border-radius:12px;overflow:hidden;background:var(--alt)}
+.cropwrap img{width:100%;display:block}
+.cropfr{position:absolute;border:3px solid #fff;box-shadow:0 0 0 9999px rgb(0 0 0/.5);border-radius:6px;cursor:move;touch-action:none}
+/* Passwort mit Auge */
+.pwbox{position:relative}
+.pwbox .in-f{padding-right:54px}
+.pwbox .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:46px;height:46px;border:0;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer;border-radius:10px}
+.pwbox .eye svg{width:24px;height:24px}
+.pwbox .eye.on{color:var(--brand);background:var(--tint)}
+/* Dankeschön-Zeile mit „Ausblenden“ */
+.heartline.hasx{padding-right:6px}
+.heartline.hasx>a{display:flex;align-items:center;gap:10px;flex:1;color:inherit;text-decoration:none;min-height:40px}
+/* Geräte und Versionen */
+.vtable{display:grid;gap:8px}
+.vrow{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;flex-wrap:wrap}
+.vrow.faded{opacity:.55}
+.vnums{text-align:right;font-size:.9em;line-height:1.35}
+.meddone .med{opacity:.75}
