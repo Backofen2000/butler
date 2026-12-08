@@ -699,3 +699,7 @@ body.speaking{overflow:hidden}
 .ssos{position:absolute;bottom:calc(28px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:10px;padding:12px 22px;border-radius:999px;border:0;background:var(--red);color:#fff;font:700 18px Inter,sans-serif;cursor:pointer}
 .ssos svg{width:22px;height:22px}
 .speakback{margin-bottom:16px}
+/* Version 10.4: Nach oben */
+.totop{display:none;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;border:0;background:var(--brand);color:var(--onb);font:700 15px Inter,sans-serif;cursor:pointer;white-space:nowrap}
+body.scrolled .totop{display:inline-flex}
+body.speaking .totop{display:none}

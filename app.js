@@ -8,7 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active';
 const DOMAIN = '@butler.app';
-const APP_VERSION = '10.2';
+const APP_VERSION = '10.4';
 
 const TYPES = {
   einkauf: ['Einkaufen', 'Mit Bildern wie im Laden'],
@@ -664,6 +664,7 @@ function header(title, back) {
   return `<header class="top"><div class="in">
     ${back ? `<a class="iconbtn" href="${back}" data-back aria-label="Zurück">${IC.back}</a>` : `<span class="logo">${BUTLER}</span>`}
     <b>${esc(title)}</b><span class="sp"></span>${switchBtn}
+    <button class="totop" data-act="top" aria-label="Nach oben">▲ Nach oben</button>
     <button class="iconbtn bellbtn ${n ? 'has' : ''}" data-act="bell" aria-label="${n ? n + ' neue Nachrichten' : 'Keine neuen Nachrichten'}">${IC.bell}${n ? `<span class="dot">${n > 9 ? '9+' : n}</span>` : ''}</button>
     ${!isParent() ? `` : `<a class="iconbtn" href="#/profil" aria-label="Einstellungen">${IC.gear}</a>`}
   </div></header>${n && !back && !unread.list.length ? `<a class="newbar" href="#/fotos"><span class="ndot"></span>📷 ${esc(photoWaitText())}</a>` : ''}${n && !back && unread.list.length ? `<a class="newbar" href="#/aufgabe/${unread.list[0].request_id}"><span class="ndot"></span>${n - pendingPhotos === 1 ? `Neue Nachricht von ${esc(name(unread.list[0].last_author))}: ${esc(unread.list[0].title)}` : `${n - pendingPhotos} neue Nachrichten – ${unread.list.length === 1 ? esc(unread.list[0].title) : 'bei ' + unread.list.length + ' Aufgaben'}`}</a>` : ''}`;
@@ -751,11 +752,19 @@ async function route(soft, keepY) {
 }
 // Scrollposition: Filter-Knöpfe (data-keep) bleiben an der Stelle, „Zurück“ (data-back) springt dorthin, wo man war
 const scrollMem = {};
-let lastHash = location.hash, navMode = null;
+let lastHash = location.hash, navMode = null, prevHash = '';
+// Version 10.3: nach Zurückziehen, Abgeben usw. dorthin zurück, wo man herkam – an dieselbe Stelle (nicht nach oben)
+const listPage = h => /^#\/(|anfragen|meine|einladung\/\d+|termine|meinetermine)$/.test(h || '#/');
+function goBack(def = '#/') {
+  const t = listPage(prevHash) ? (prevHash || '#/') : def;
+  navMode = 'back';
+  if (location.hash === t || (t === '#/' && !location.hash)) { navMode = null; route(true); } else location.hash = t;
+}
 document.addEventListener('click', e => { const a = e.target.closest('a[data-keep], a[data-back]'); navMode = a ? ('keep' in a.dataset ? 'keep' : 'back') : null; }, true);
 window.addEventListener('hashchange', () => {
   const y = window.scrollY;
   scrollMem[lastHash] = y;
+  prevHash = lastHash;
   lastHash = location.hash;
   const m = navMode; navMode = null;
   route(false, m === 'keep' ? y : m === 'back' ? scrollMem[location.hash] || 0 : 0);
@@ -900,7 +909,7 @@ async function renderParentHome(all) {
     try {
       if (b.dataset.hradio) { const st = stations().find(x => x.url === b.dataset.hradio); if (!st) return; if (radioNow?.url === st.url) radioStop(); else radioPlay(st); return route(true); }
       if (b.dataset.act === 'sos') return sosDialog();
-      if (b.dataset.act === 'speak') return speakEl || openSpeak();
+      if (b.dataset.act === 'speak') return speakEl || openSpeak(true);
       if (b.dataset.act === 'checkin') { await rpc('checkin'); confetti(); toast('Danke! Ihre Familie weiß Bescheid.'); return route(true); }
       if (b.dataset.med) return toggleMed(b);
       if (b.dataset.confirm) {
@@ -979,8 +988,14 @@ function bindHeader() {
   if (s) s.onclick = () => { location.hash = '#/wer'; };
   const b = $('[data-act=bell]');
   if (b) b.onclick = e => { e.stopPropagation(); bellDialog(); };
+  const tp = $('[data-act=top]');
+  if (tp) tp.onclick = e => { e.stopPropagation(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  markScrolled();
   bindInstallHint();
 }
+// Version 10.4: „▲ Nach oben“ oben in der Kopfzeile, erst sichtbar, wenn man ein Stück nach unten gescrollt hat
+function markScrolled() { document.body.classList.toggle('scrolled', window.scrollY > 600); }
+window.addEventListener('scroll', markScrolled, { passive: true });
 
 /* ---------- Laden: Einkaufen mit Bildern ---------- */
 let shopCat = 'obst', shopSearch = '';
@@ -1161,7 +1176,7 @@ function offersDialog(r) {
     const to = e.target.closest('[data-to]'), keep = e.target.closest('[data-keep]');
     if (!to && !keep) return;
     try {
-      if (to) { await rpc('hand_over', { p_id: r.id, p_to: to.dataset.to }); d.close(); toast('Abgegeben an ' + name(to.dataset.to) + '. Danke!'); location.hash = '#/meine'; return; }
+      if (to) { await rpc('hand_over', { p_id: r.id, p_to: to.dataset.to }); d.close(); toast('Abgegeben an ' + name(to.dataset.to) + '. Danke!'); goBack('#/meine'); return; }
       await rpc('keep_request', { p_id: r.id }); d.close(); toast('Alles klar, du behältst sie. Die anderen bekommen ein Danke.'); route(true);
     } catch (err) { fail(err); }
   });
@@ -1180,7 +1195,7 @@ async function renderRequest(id) {
   const audio = r.audio_path ? await signedUrl(r.audio_path).catch(() => '') : '';
   const media = await signedUrls([...comments.map(c => c.audio_path), r.receipt_path].filter(Boolean)).catch(() => ({}));
   const bought = items.filter(i => i.bought).length;
-  const back = isParent() ? '#/' : mine ? '#/meine' : '#/';
+  const back = listPage(prevHash) && prevHash ? prevHash : isParent() ? '#/' : mine ? '#/meine' : '#/';
   const newSince = unread.byId[id] ? Date.now() : 0;
   if (unread.byId[id]) { delete unread.byId[id]; unread.list = unread.list.filter(u => u.request_id !== id); }
   rpc('mark_read', { p_id: id }).catch(() => { });
@@ -1288,13 +1303,13 @@ async function renderRequest(id) {
           <div class="df"><button class="btn ghost" value="0">Doch nicht</button><button class="btn warn" value="1">Abgeben</button></div></form>`);
         d.addEventListener('close', async () => {
           if (d.returnValue !== '1') return;
-          try { await rpc('give_back_request', { p_id: id, p_reason: d.querySelector('#gr').value }); toast('Abgegeben.'); location.hash = '#/'; } catch (err) { fail(err); }
+          try { await rpc('give_back_request', { p_id: id, p_reason: d.querySelector('#gr').value }); toast('Abgegeben.'); goBack(); } catch (err) { fail(err); }
         });
         return;
       }
       if (act === 'cancel') {
         if (!(await ask('Anfrage zurückziehen?', 'Dann wird sie nicht mehr erledigt. Ihre Helfer bekommen Bescheid.', 'Ja, zurückziehen', 'Nein, behalten', true))) return;
-        await rpc('cancel_request', { p_id: id }); toast('Zurückgezogen.'); location.hash = '#/'; return;
+        await rpc('cancel_request', { p_id: id }); toast('Zurückgezogen.'); goBack(); return;
       }
     } catch (err) { fail(err); }
   };
@@ -2336,7 +2351,8 @@ document.addEventListener('visibilitychange', () => {
     setTimeout(maybeSpeak, 400);
   }
 });
-function openSpeak() {
+const SPEAK_WAIT = ['Tippen Sie, wenn Sie etwas sagen möchten', 'Dann höre ich zu.'];
+function openSpeak(wait) {
   if (!speakTile()) return;
   speakEl = document.createElement('div');
   speakEl.className = 'speak';
@@ -2371,7 +2387,8 @@ function openSpeak() {
     if (speakSt.state !== 'sending') speakStart();
   });
   speakSt = { on: false, state: 'idle' };
-  speakStart();
+  // Version 10.4: Zurück aus der Startseite → erst warten, aufgenommen wird nach einem Tipp
+  if (wait) speakShow('idle', ...SPEAK_WAIT); else speakStart();
 }
 function closeSpeak() {
   speakAbort();
@@ -2389,6 +2406,7 @@ function speakShow(state, h, sub, live = '') {
 }
 function speakStop(st) {
   st.on = false; wakeOff();
+  clearInterval(st.meter); try { st.actx?.close(); } catch { }
   try { st.rec && (st.rec.onend = null, st.rec.stop()); } catch { }
   return new Promise(res => {
     const done = () => { st.stream?.getTracks().forEach(t => t.stop()); res(); };
@@ -2407,6 +2425,22 @@ async function speakStart() {
     st.mr = new MediaRecorder(st.stream, type ? { mimeType: type } : undefined);
     st.mr.ondataavailable = e => { if (e.data.size) st.chunks.push(e.data); };
     st.mr.start(1000);
+    // Version 10.4: hören, ob jemand spricht (Lautstärke am Mikrofon – klappt auch ohne Spracherkennung)
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      st.actx = new AC(); st.actx.resume?.().catch(() => { });
+      const an = st.actx.createAnalyser(); an.fftSize = 1024;
+      st.actx.createMediaStreamSource(st.stream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      st.levelOk = false;
+      st.meter = setInterval(() => {
+        an.getFloatTimeDomainData(buf);
+        let sum = 0; for (let k = 0; k < buf.length; k++) sum += buf[k] * buf[k];
+        const rms = Math.sqrt(sum / buf.length);
+        if (rms > 0) st.levelOk = true;          // Messung funktioniert
+        if (rms > 0.03) st.lastVoice = Date.now();
+      }, 250);
+    } catch (e) { console.warn('Sprech-Modus: Lautstärke', e); }
   } catch (e) { console.warn('Sprech-Modus: Aufnahme', e); st.mr = null; }
   if (SpeechRec && st.on) {
     const go = () => {
@@ -2416,6 +2450,7 @@ async function speakStart() {
         r.onresult = e => {
           let fin = '', mid = '';
           for (let k = e.resultIndex; k < e.results.length; k++) (e.results[k].isFinal ? (fin += ' ' + e.results[k][0].transcript) : (mid += ' ' + e.results[k][0].transcript));
+          if (fin.trim() || mid.trim()) st.lastVoice = Date.now();
           if (fin.trim()) st.text = (st.text + ' ' + fin.trim()).trim();
           st.interim = mid.trim();
           if (speakSt === st && st.on) $('#spk-t', speakEl).textContent = (st.text + ' ' + st.interim).trim();
@@ -2428,6 +2463,16 @@ async function speakStart() {
     };
     go();
   }
+  // Version 10.4: 30 Sekunden weder Wort noch Stimme → von selbst aufhören, NICHTS verschicken
+  st.idleTimer = setInterval(() => {
+    if (!st.on || speakSt !== st) return clearInterval(st.idleTimer);
+    if (!st.levelOk && !st.rec) return;   // ohne jede Messmöglichkeit nicht abbrechen
+    if (Date.now() - (st.lastVoice || st.started) > 30000) {
+      clearInterval(st.idleTimer);
+      speakStop(st);
+      speakShow('idle', ...SPEAK_WAIT);
+    }
+  }, 1000);
   if (!st.mr && !st.rec) {
     st.on = false; wakeOff();
     speakShow('idle', 'Bitte einmal tippen', 'Dann kann ich zuhören. Klappt es nicht, muss das Mikrofon in den Einstellungen des Geräts erlaubt werden.');
@@ -3753,7 +3798,7 @@ async function renderInvite(id) {
       if ('nudge' in b.dataset) { const n = await rpc('remind_invitation', { p_id: i.id }); toast(n ? (n === 1 ? 'Eine Person wird erinnert.' : n + ' Personen werden erinnert.') : 'Alle haben schon geantwortet.'); return route(true); }
       if ('cancel' in b.dataset) {
         if (!(await ask('Einladung absagen?', 'Alle, die zugesagt haben, bekommen Bescheid.', 'Ja, absagen', 'Nein', true))) return;
-        await rpc('cancel_invitation', { p_id: i.id }); toast('Abgesagt.'); location.hash = '#/';
+        await rpc('cancel_invitation', { p_id: i.id }); toast('Abgesagt.'); goBack();
       }
     } catch (err) { fail(err); }
   };
