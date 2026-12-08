@@ -8,7 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active';
 const DOMAIN = '@butler.app';
-const APP_VERSION = '10.1';
+const APP_VERSION = '10.2';
 
 const TYPES = {
   einkauf: ['Einkaufen', 'Mit Bildern wie im Laden'],
@@ -864,6 +864,7 @@ async function renderParentHome(all) {
   app().innerHTML = header('Butler') + `<main class="wrap">
     <div class="hello"><span class="fig">${BUTLER}</span><div><h1>${greeting()}, ${esc(me.display_name)}.</h1><p class="muted">Womit darf ich Ihnen helfen?</p></div></div>
     ${installHint()}
+    ${speakOn() ? `<button class="btn sec wide speakback" data-act="speak">${IC.mic} Zurück zum Sprech-Modus</button>` : ''}
     ${todayPos === 'oben' ? today : ''}
     ${has('notfall') && (sos || !restricted()) ? (sos ? `<a class="sos" href="#/notfall/${sos.id}">${IC.notfall}<span><b>${sos.created_by === me.id ? 'Notfall gemeldet' : 'Notfall: ' + esc(name(sos.created_by))}</b><small>${sos.assignee ? esc(name(sos.assignee)) + ' kommt' : 'Ihre Familie ist alarmiert'}</small></span></a>`
       : `<button class="sos" data-act="sos">${IC.notfall}<span><b>Notfall</b><small>Sofort die Familie rufen</small></span></button>`) : ''}
@@ -899,6 +900,7 @@ async function renderParentHome(all) {
     try {
       if (b.dataset.hradio) { const st = stations().find(x => x.url === b.dataset.hradio); if (!st) return; if (radioNow?.url === st.url) radioStop(); else radioPlay(st); return route(true); }
       if (b.dataset.act === 'sos') return sosDialog();
+      if (b.dataset.act === 'speak') return speakEl || openSpeak();
       if (b.dataset.act === 'checkin') { await rpc('checkin'); confetti(); toast('Danke! Ihre Familie weiß Bescheid.'); return route(true); }
       if (b.dataset.med) return toggleMed(b);
       if (b.dataset.confirm) {
@@ -1821,6 +1823,8 @@ function userOptsHtml(p) {
     ${p.role === 'helfer' ? ck('fotofreigabe', 'Fotos erst nach Freigabe zeigen', 'Neue Fotos dieser Person erscheinen erst, wenn jemand mit dem Recht „Darf Fotos freigeben“ oder der Admin sie freigibt.') : ''}
     ${ck('kalender', '„In meinen Kalender“ anbieten', 'Ausgeschaltet: keine Kalender-Knöpfe und keine Frage nach dem Übernehmen.', true)}
     ${p.role === 'eltern' ? `${ck('sprechmodus', 'Sprech-Modus', 'Beim Öffnen der App startet sofort eine Sprachaufnahme, der Bildschirm pulsiert. Ein Tipp irgendwo schickt sie als Text und Ton an alle Helfer.')}
+      ${ck('nur_sprechen', 'Nur Sprech-Modus (keine Startseite)', 'Es gibt dann nur den Butler, das Mikrofon und den Notfall-Knopf. Zur normalen Startseite: 5× schnell oben auf den Butler tippen. Beim nächsten Öffnen startet wieder der Sprech-Modus.')}
+      ${ck('sprech_sos', 'Notfall-Knopf im Nur-Sprech-Modus', '', true)}
       <div class="forbox" style="margin:4px 0 10px">⚠️ <b>Nach der Einrichtung auf dem Gerät testen:</b> App öffnen, etwas sagen, tippen. Das Mikrofon muss erlaubt sein; das iPhone fragt eventuell noch einmal nach.</div>
       <label class="f">Startseite von ${esc(p.display_name)}</label>
       <label class="f" for="uhp" style="font-weight:500;margin-top:4px">„Was steht heute an?“ steht …</label>
@@ -2311,11 +2315,14 @@ function bindVoice(root, target) {
    ===================================================================== */
 let speakPending = true, speakEl = null, speakSt = null, speakHiddenAt = 0;
 const speakOn = () => isParent() && !!uo('sprechmodus');
+// Version 10.2: „Nur Sprech-Modus“ – keine Startseite, nur Butler, Mikrofon und (wahlweise) Notfall-Knopf
+const speakOnly = () => speakOn() && !!uo('nur_sprechen');
+const speakSos = () => speakOnly() && uo('sprech_sos', true) && !restricted() && (cache.tiles || []).some(t => t.kind === 'notfall' && tileVisible(t));
 const speakTile = () => { const L = (cache.tiles || []).filter(t => t.kind === 'anfrage'); return L.find(t => t.key === 'sonst') || L.find(t => t.active) || L[0]; };
 function maybeSpeak() {
   if (!speakPending || speakEl || !speakOn() || $('dialog[open]')) return;
   const h = location.hash.replace(/^#\/?/, '');
-  if (h && h !== 'anfragen') return;     // nur auf der Startseite
+  if (speakOnly() ? h.startsWith('notfall') : h && h !== 'anfragen') return;     // sonst nur auf der Startseite; ein Notfall geht immer vor
   speakPending = false;
   openSpeak();
 }
@@ -2334,13 +2341,31 @@ function openSpeak() {
   speakEl = document.createElement('div');
   speakEl.className = 'speak';
   speakEl.setAttribute('role', 'button');
-  speakEl.innerHTML = `<div class="speak-in"><div class="speak-mic">${IC.mic}</div>
+  const only = speakOnly();
+  speakEl.innerHTML = `<div class="sbrand" data-brand><span class="fig">${BUTLER}</span><span><b>Butler</b><small>ist bereit</small></span></div>
+    <div class="speak-in"><div class="speak-mic">${IC.mic}</div>
     <h1 id="spk-h"></h1><p class="speak-live" id="spk-t"></p><p class="speak-sub" id="spk-s"></p></div>
-    <button type="button" class="btn sec speak-home" data-home>${IC.back} Zur Startseite</button>`;
+    ${only ? (speakSos() ? `<button type="button" class="ssos" data-sos>${IC.notfall} Notfall</button>` : '')
+      : `<button type="button" class="btn sec speak-home" data-home>${IC.back} Zur Startseite</button>`}`;
+  let taps = [];
   document.body.appendChild(speakEl);
   document.body.classList.add('speaking');
   speakEl.addEventListener('click', e => {
     if (e.target.closest('[data-home]')) { e.stopPropagation(); return closeSpeak(); }
+    if (e.target.closest('[data-sos]')) {
+      // Notfall: Aufnahme verwerfen, wie gewohnt nachfragen; „aus Versehen“ → zurück zum Mikrofon
+      e.stopPropagation(); speakAbort();
+      speakShow('idle', 'Notfall?', 'Tippen Sie auf den Bildschirm, um etwas zu sagen.');
+      sosDialog().then(() => { if (location.hash.startsWith('#/notfall/')) closeSpeak(); }).catch(fail);
+      return;
+    }
+    if (e.target.closest('[data-brand]')) {
+      // 5× schnell auf den Butler tippen = zur normalen Startseite (für Thomas, nicht für Oma/Opa gedacht)
+      e.stopPropagation();
+      const t = Date.now(); taps = taps.filter(x => t - x < 3000).concat(t);
+      if (taps.length >= 5) { closeSpeak(); location.hash = '#/'; }
+      return;
+    }
     if (!speakSt) return;
     if (speakSt.on) return speakSend();
     if (speakSt.state !== 'sending') speakStart();
@@ -2357,6 +2382,7 @@ function speakShow(state, h, sub, live = '') {
   if (!speakEl) return;
   if (speakSt) speakSt.state = state;
   speakEl.className = 'speak ' + state;
+  $('.speak-mic', speakEl).innerHTML = state === 'done' ? IC.tick : IC.mic;
   $('#spk-h', speakEl).textContent = h;
   $('#spk-s', speakEl).textContent = sub;
   $('#spk-t', speakEl).textContent = live;
@@ -2428,7 +2454,7 @@ async function speakSend() {
     return speakShow('error', 'Das hat leider nicht geklappt', 'Bitte prüfen Sie das Internet und tippen Sie, um es noch einmal zu sagen.');
   }
   try { navigator.vibrate?.(120); } catch { }
-  speakShow('done', '✓ Abgeschickt', 'Ihre Helfer sind benachrichtigt. Möchten Sie noch etwas sagen? Dann tippen Sie einfach noch einmal.', text);
+  speakShow('done', 'Abgeschickt', 'Ihre Helfer sind benachrichtigt. Möchten Sie noch etwas sagen? Dann tippen Sie einfach noch einmal.', text);
   softRefresh();
 }
 

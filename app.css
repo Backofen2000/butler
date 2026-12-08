@@ -691,3 +691,11 @@ body.speaking{overflow:hidden}
 @keyframes speakbg{0%,100%{background:light-dark(#FDECEC,#3A1715)}50%{background:light-dark(#F9C9C7,#5A201C)}}
 @keyframes speakmic{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgb(229 72 77/.45)}50%{transform:scale(1.08);box-shadow:0 0 0 30px rgb(229 72 77/0)}}
 @media (prefers-reduced-motion:reduce){.speak.rec .speak-mic{animation:none}}
+/* Version 10.2: Butler oben im Sprech-Modus, Notfall-Knopf, Knopf zurück */
+.sbrand{position:absolute;top:calc(20px + env(safe-area-inset-top));left:0;right:0;margin:auto;width:max-content;display:flex;align-items:center;justify-content:center;gap:12px;padding:6px 10px;border-radius:16px;cursor:default}
+.sbrand .fig{width:58px;height:58px;display:block}
+.sbrand b{font-family:"Space Grotesk",sans-serif;font-size:30px;color:var(--brand);display:block;line-height:1.1;text-align:left}
+.sbrand small{display:block;font-size:15px;color:var(--muted);font-weight:500;text-align:left}
+.ssos{position:absolute;bottom:calc(28px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:10px;padding:12px 22px;border-radius:999px;border:0;background:var(--red);color:#fff;font:700 18px Inter,sans-serif;cursor:pointer}
+.ssos svg{width:22px;height:22px}
+.speakback{margin-bottom:16px}
