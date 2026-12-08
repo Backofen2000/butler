@@ -8,7 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active';
 const DOMAIN = '@butler.app';
-const APP_VERSION = '10.4';
+const APP_VERSION = '10.5';
 
 const TYPES = {
   einkauf: ['Einkaufen', 'Mit Bildern wie im Laden'],
@@ -664,7 +664,6 @@ function header(title, back) {
   return `<header class="top"><div class="in">
     ${back ? `<a class="iconbtn" href="${back}" data-back aria-label="Zurück">${IC.back}</a>` : `<span class="logo">${BUTLER}</span>`}
     <b>${esc(title)}</b><span class="sp"></span>${switchBtn}
-    <button class="totop" data-act="top" aria-label="Nach oben">▲ Nach oben</button>
     <button class="iconbtn bellbtn ${n ? 'has' : ''}" data-act="bell" aria-label="${n ? n + ' neue Nachrichten' : 'Keine neuen Nachrichten'}">${IC.bell}${n ? `<span class="dot">${n > 9 ? '9+' : n}</span>` : ''}</button>
     ${!isParent() ? `` : `<a class="iconbtn" href="#/profil" aria-label="Einstellungen">${IC.gear}</a>`}
   </div></header>${n && !back && !unread.list.length ? `<a class="newbar" href="#/fotos"><span class="ndot"></span>📷 ${esc(photoWaitText())}</a>` : ''}${n && !back && unread.list.length ? `<a class="newbar" href="#/aufgabe/${unread.list[0].request_id}"><span class="ndot"></span>${n - pendingPhotos === 1 ? `Neue Nachricht von ${esc(name(unread.list[0].last_author))}: ${esc(unread.list[0].title)}` : `${n - pendingPhotos} neue Nachrichten – ${unread.list.length === 1 ? esc(unread.list[0].title) : 'bei ' + unread.list.length + ' Aufgaben'}`}</a>` : ''}`;

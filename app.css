@@ -701,5 +701,5 @@ body.speaking{overflow:hidden}
 .speakback{margin-bottom:16px}
 /* Version 10.4: Nach oben */
 .totop{display:none;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;border:0;background:var(--brand);color:var(--onb);font:700 15px Inter,sans-serif;cursor:pointer;white-space:nowrap}
-body.scrolled .totop{display:inline-flex}
+/* Knopf „Nach oben“ in 10.5 wieder entfernt */
 body.speaking .totop{display:none}
