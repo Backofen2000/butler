@@ -637,3 +637,57 @@ dialog.bigdlg::backdrop{background:#000}
 .vrow.faded{opacity:.55}
 .vnums{text-align:right;font-size:.9em;line-height:1.35}
 .meddone .med{opacity:.75}
+/* Version 9: lange Dialoge – Knöpfe unten bleiben immer sichtbar (Inhalt scrollt) */
+dialog[open]{max-height:calc(100dvh - 24px);overflow:hidden}
+dialog>form{display:flex;flex-direction:column;max-height:calc(100dvh - 24px)}
+dialog>form>.db{max-height:none;flex:1 1 auto;min-height:0;overflow:auto}
+dialog>form>.df{flex:none;border-top:1px solid var(--line)}
+body.fs1 dialog[open],body.fs1 dialog>form{max-height:calc((100dvh - 24px) / 1.15)}
+body.fs2 dialog[open],body.fs2 dialog>form{max-height:calc((100dvh - 24px) / 1.3)}
+
+/* ---------- Version 10 ---------- */
+/* „Was steht heute an?“ an ruhigen Tagen: schmale Zeile */
+.todayline.slim{display:flex;align-items:center;gap:12px;padding:12px 16px;font-size:1.02em}
+.todayline.slim .emo{font-size:24px;line-height:1}
+/* Versionsseite: Ampel */
+.amp{display:inline-flex;flex-direction:column;gap:3px;padding:4px;border-radius:8px;background:#2B3440;flex:none}
+.amp i{display:block;width:10px;height:10px;border-radius:50%;background:#4A5563}
+.amp.r i:nth-child(1){background:#E5484D;box-shadow:0 0 6px #E5484D}
+.amp.y i:nth-child(2){background:#F5B400;box-shadow:0 0 6px #F5B400}
+.amp.g i:nth-child(3){background:#30A46C;box-shadow:0 0 6px #30A46C}
+.vrow .amp{margin-left:4px}
+.pill.bad{background:var(--redbg);color:var(--red)}
+.amplegend{display:grid;gap:8px;margin-top:6px;font-size:.92em}
+.amplegend>span{display:flex;align-items:center;gap:10px}
+.amplegend .amp{flex-direction:row;padding:3px}
+.amplegend .amp i{width:8px;height:8px}
+/* Kalender: wann der Helfer kommt */
+.calnote{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:12px;background:var(--tint);color:var(--ink)}
+.calnote svg{width:22px;height:22px;flex:none;color:var(--brand)}
+/* „Ich kann das auch“ */
+.offerline{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;padding:12px 16px;border-radius:12px;border:2px dashed var(--sig);background:transparent;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.offerrow{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.offerrow:last-child{border-bottom:0}
+.pill.offerpill{background:var(--tint);color:var(--brand)}
+details.taken{margin:22px 0 0}
+details.taken summary{cursor:pointer;padding:12px 16px;border-radius:12px;background:var(--alt);font-weight:600;list-style-position:inside}
+/* Sprech-Modus: ganzer Bildschirm, pulsiert während der Aufnahme */
+body.speaking{overflow:hidden}
+.speak{position:fixed;inset:0;z-index:90;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;padding:calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));background:var(--tint);color:var(--ink);text-align:center;cursor:pointer;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+.speak-in{display:flex;flex-direction:column;align-items:center;gap:14px;max-width:680px}
+.speak h1{font-size:clamp(32px,7vw,52px);margin:0}
+.speak-sub{font-size:clamp(19px,3.6vw,24px);color:var(--muted);margin:0}
+.speak-live{font-size:clamp(20px,4vw,28px);font-style:italic;min-height:1.4em;margin:0;max-height:30vh;overflow:hidden}
+.speak-mic{width:150px;height:150px;border-radius:50%;display:grid;place-items:center;background:var(--brand);color:#fff;box-shadow:0 10px 40px rgb(11 59 111/.35)}
+.speak-mic svg{width:76px;height:76px}
+.speak-home{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(28px + env(safe-area-inset-bottom));display:none}
+.speak.done .speak-home,.speak.idle .speak-home,.speak.error .speak-home{display:inline-flex}
+.speak.rec{animation:speakbg 1.6s ease-in-out infinite}
+.speak.rec .speak-mic{background:#E5484D;animation:speakmic 1.6s ease-in-out infinite}
+.speak.sending{background:var(--alt)}
+.speak.done{background:var(--okbg)}
+.speak.done .speak-mic{background:var(--ok)}
+.speak.error{background:var(--warnbg)}
+@keyframes speakbg{0%,100%{background:light-dark(#FDECEC,#3A1715)}50%{background:light-dark(#F9C9C7,#5A201C)}}
+@keyframes speakmic{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgb(229 72 77/.45)}50%{transform:scale(1.08);box-shadow:0 0 0 30px rgb(229 72 77/0)}}
+@media (prefers-reduced-motion:reduce){.speak.rec .speak-mic{animation:none}}

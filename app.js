@@ -8,7 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active';
 const DOMAIN = '@butler.app';
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 
 const TYPES = {
   einkauf: ['Einkaufen', 'Mit Bildern wie im Laden'],
@@ -172,6 +172,8 @@ const uopts = id => (cache.settings?.user_opts || {})[id] || {};
 const uo = (k, d = false, id = me?.id) => uopts(id)[k] ?? d;
 const restricted = () => !!me && !isAdmin() && !!uo('eingeschraenkt');
 const icsOk = () => !!uo('kalender', true);
+// Version 10: Fotos freigeben ist ein eigenes Recht (Admin darf immer, Oma/Opa nur mit Haken)
+const canApprovePhotos = () => isAdmin() || !!uo('foto_freigeben');
 const apptsVisible = () => isParent() || isAdmin() || setting('appts_helpers', true) !== false;
 const tileOf = k => (cache.tiles || []).find(t => t.key === k);
 const typeTitle = k => tileOf(k)?.title || TYPES[k]?.[0] || 'Aufgabe';
@@ -187,14 +189,22 @@ function statusOf(r) {
 }
 
 /* ---------- Version 5: Neu-Hinweise, Zeitstempel, Bilder, Kalender ---------- */
-let unread = { list: [], byId: {} };
+let unread = { list: [], byId: {} }, pendingPhotos = 0;
 async function loadUnread() {
+  // Version 10: Fotos, die auf Freigabe warten, zählen an der Glocke mit
+  pendingPhotos = 0;
+  if (!cache.settings) await settings().catch(() => { });
+  if (canApprovePhotos()) {
+    try { const { count } = await sb.from('photos').select('id', { count: 'exact', head: true }).eq('approved', false).neq('created_by', me.id); pendingPhotos = count || 0; }
+    catch (e) { console.warn('Fotofreigabe', e); }
+  }
   try {
     const rows = await rpc('unread_counts');
     unread = { list: rows || [], byId: Object.fromEntries((rows || []).map(r => [r.request_id, r])) };
   } catch (e) { console.warn('Neu-Hinweise', e); unread = { list: [], byId: {} }; }
 }
-const unreadTotal = () => unread.list.reduce((s, r) => s + r.n, 0);
+const unreadTotal = () => unread.list.reduce((s, r) => s + r.n, 0) + pendingPhotos;
+const photoWaitText = () => pendingPhotos === 1 ? 'Neues Foto wartet auf Freigabe' : pendingPhotos + ' neue Fotos warten auf Freigabe';
 const stamp = d => d ? `${fmtDate(d)}, ${fmtTime(d)}` : '';
 // Kleine graue Zeile: eingestellt von wem und wann, übernommen von wem und wann
 function stampLine(r) {
@@ -293,6 +303,8 @@ function requestIcsFlow(r) {
     const link = location.origin + location.pathname + '#/aufgabe/' + r.id;
     downloadIcs(icsFor(r.title + (r.created_by ? ' (für ' + name(r.created_by) + ')' : ''), at.toISOString(),
       { uid: 'r' + r.id, note: [r.note, 'Im Butler: ' + link].filter(Boolean).join('\n'), url: link, minutes: 60, remind: 60 }));
+    // Version 10: merken, wann der Helfer kommt – Oma/Opa sehen es in der Aufgabe
+    rpc('set_cal_at', { p_id: r.id, p_at: at.toISOString() }).then(() => softRefresh()).catch(e => console.warn('Kalender-Zeit', e));
   });
 }
 // Drucken: eigene, schlichte Druckansicht
@@ -654,13 +666,14 @@ function header(title, back) {
     <b>${esc(title)}</b><span class="sp"></span>${switchBtn}
     <button class="iconbtn bellbtn ${n ? 'has' : ''}" data-act="bell" aria-label="${n ? n + ' neue Nachrichten' : 'Keine neuen Nachrichten'}">${IC.bell}${n ? `<span class="dot">${n > 9 ? '9+' : n}</span>` : ''}</button>
     ${!isParent() ? `` : `<a class="iconbtn" href="#/profil" aria-label="Einstellungen">${IC.gear}</a>`}
-  </div></header>${n && !back ? `<a class="newbar" href="#/aufgabe/${unread.list[0].request_id}"><span class="ndot"></span>${n === 1 ? `Neue Nachricht von ${esc(name(unread.list[0].last_author))}: ${esc(unread.list[0].title)}` : `${n} neue Nachrichten – ${unread.list.length === 1 ? esc(unread.list[0].title) : 'bei ' + unread.list.length + ' Aufgaben'}`}</a>` : ''}`;
+  </div></header>${n && !back && !unread.list.length ? `<a class="newbar" href="#/fotos"><span class="ndot"></span>📷 ${esc(photoWaitText())}</a>` : ''}${n && !back && unread.list.length ? `<a class="newbar" href="#/aufgabe/${unread.list[0].request_id}"><span class="ndot"></span>${n - pendingPhotos === 1 ? `Neue Nachricht von ${esc(name(unread.list[0].last_author))}: ${esc(unread.list[0].title)}` : `${n - pendingPhotos} neue Nachrichten – ${unread.list.length === 1 ? esc(unread.list[0].title) : 'bei ' + unread.list.length + ' Aufgaben'}`}</a>` : ''}`;
 }
 function bellDialog() {
   const L = unread.list;
-  const d = dialog(`<form method="dialog"><div class="db"><h2>${L.length ? 'Neue Nachrichten' : 'Nichts Neues'}</h2>
+  const ph = pendingPhotos ? `<a class="card req" href="#/fotos" style="color:inherit;text-decoration:none;margin-bottom:10px"><span class="newdot">${pendingPhotos}</span><div class="grow"><h3>📷 ${esc(photoWaitText())}</h3><div class="meta">Auf der Fotowand freigeben oder löschen</div></div></a>` : '';
+  const d = dialog(`<form method="dialog"><div class="db"><h2>${L.length ? 'Neue Nachrichten' : pendingPhotos ? 'Neues auf der Fotowand' : 'Nichts Neues'}</h2>${ph}
     ${L.length ? `<div class="list">${L.map(u => `<a class="card req" href="#/aufgabe/${u.request_id}" style="color:inherit;text-decoration:none"><span class="newdot">${u.n}</span><div class="grow"><h3>${esc(u.title)}</h3><div class="meta">${esc(name(u.last_author))} · ${ago(u.last_at)}</div></div></a>`).join('')}</div>`
-      : `<p class="muted">Sobald jemand zu einer Aufgabe schreibt, erscheint hier ein roter Punkt.</p>`}</div>
+      : pendingPhotos ? '' : `<p class="muted">Sobald jemand zu einer Aufgabe schreibt, erscheint hier ein roter Punkt.</p>`}</div>
     <div class="df">${L.length > 1 ? `<button type="button" class="btn ghost" data-allread>Alle gelesen</button>` : ''}<button class="btn" value="0">Schließen</button></div></form>`);
   d.addEventListener('click', async e => {
     if (e.target.closest('a')) { d.close(); return; }
@@ -734,6 +747,7 @@ async function route(soft, keepY) {
     else await renderHelper('offen');
   } catch (e) { fail(e); }
   window.scrollTo(0, soft ? scrollY : keepY || 0);
+  if (me && isParent()) maybeSpeak();
 }
 // Scrollposition: Filter-Knöpfe (data-keep) bleiben an der Stelle, „Zurück“ (data-back) springt dorthin, wo man war
 const scrollMem = {};
@@ -808,9 +822,16 @@ async function myRequests(all) {
   const parents = Object.values(cache.people).filter(p => p.role === 'eltern').map(p => p.id);
   return rows.filter(r => r.created_by === me.id || (isParent() && parents.includes(r.created_by)));
 }
+// Version 10: Wann kommt der Helfer? (aus „In meinen Kalender“)
+const calShown = r => r.cal_at && r.assignee && ['uebernommen', 'gemeldet'].includes(r.status) && new Date(r.cal_at) > Date.now() - 6 * 3600e3;
+function calNote(r) {
+  if (!calShown(r) || r.status !== 'uebernommen') return '';
+  const t = r.assignee === me.id ? 'In deinem Kalender' : isParent() ? esc(name(r.assignee)) + ' kommt' : esc(name(r.assignee)) + ' hat es eingeplant';
+  return `<div class="calnote">${IC.cal}<span>${t}: <b>${esc(fmtWhen(r.cal_at))}</b></span></div>`;
+}
 function reqCard(r, opts = {}) {
   const [st, cls] = statusOf(r);
-  const who = r.assignee ? (isParent() ? `${esc(name(r.assignee))} kümmert sich darum` : `bei ${esc(name(r.assignee))}`) : '';
+  const who = r.assignee ? (isParent() ? `${esc(name(r.assignee))} kümmert sich darum${calShown(r) && r.status === 'uebernommen' ? ` · kommt ${esc(fmtWhen(r.cal_at))}` : ''}` : `bei ${esc(name(r.assignee))}`) : '';
   const nu = unread.byId[r.id];
   return `<a class="card req ${r.type === 'notfall' && ['offen', 'uebernommen'].includes(r.status) ? 'alarm' : ''} ${nu ? 'hasnew' : ''}" href="${r.type === 'notfall' && isParent() ? '#/notfall/' : '#/aufgabe/'}${r.id}" style="color:inherit;text-decoration:none">
     <span class="ic">${typeIcon(r.type)}</span>${nu ? `<span class="newdot" title="Neue Nachricht">${nu.n}</span>` : ''}
@@ -819,7 +840,7 @@ function reqCard(r, opts = {}) {
       <div class="row" style="margin-top:6px;gap:8px"><span class="pill ${cls}">${st}</span>${who ? `<span class="muted" style="font-size:.9em">${who}</span>` : ''}
       ${!isParent() && r.status === 'offen' ? `<span class="pill gold">+${r.points} Punkte</span>` : ''}
       ${r.needs_license ? `<span class="pill">Führerschein</span>` : ''}
-      ${targetName(r) && r.status === 'offen' ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}${nu ? `<span class="pill newpill">Neue Nachricht</span>` : ''}${r.thanked_at ? `<span class="heartmini" title="Danke gesagt">${IC.heart}</span>` : ''}</div>
+      ${targetName(r) && r.status === 'offen' ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}${nu ? `<span class="pill newpill">Neue Nachricht</span>` : ''}${r.thanked_at ? `<span class="heartmini" title="Danke gesagt">${IC.heart}</span>` : ''}${r.status === 'uebernommen' && (r.offers || []).length && (r.assignee === me.id || isAdmin()) ? `<span class="pill offerpill">🙋 ${r.offers.length === 1 ? '1 kann' : r.offers.length + ' können'} auch</span>` : ''}${r.status === 'uebernommen' && r.assignee !== me.id && (r.offers || []).includes(me.id) ? `<span class="pill offerpill">🙋 Angeboten</span>` : ''}</div>
       ${opts.thumbs || ''}${stampLine(r)}
     </div></a>`;
 }
@@ -1125,6 +1146,24 @@ async function renderNew(type, forId) {
 }
 
 /* ---------- Eine Anfrage im Detail ---------- */
+// Version 10: „Ich kann das auch“ – andere Helfer bieten an, wer die Aufgabe hat, kann sie abgeben
+const canOffer = r => !isParent() && r.status === 'uebernommen' && r.type !== 'notfall' && r.assignee && r.assignee !== me.id
+  && (isForMe(r) || (r.offers || []).includes(me.id)) && (!r.needs_license || me.has_license);
+function offersDialog(r) {
+  const L = (r.offers || []).filter(pid => cache.people[pid]);
+  const d = dialog(`<form method="dialog"><div class="db"><h2>🙋 Wer kann das auch?</h2>
+    <p class="muted">Du kannst die Aufgabe samt Nachrichten abgeben. ${esc(name(r.created_by))} sieht dann den neuen Namen.</p>
+    <div class="list">${L.map(pid => `<div class="offerrow">${avatar(pid, 52)}<b class="grow">${esc(name(pid))}</b><button type="button" class="btn ok small" data-to="${pid}">Abgeben</button></div>`).join('')}</div></div>
+    <div class="df"><button type="button" class="btn ghost" data-keep>Ich behalte sie</button><button class="btn sec" value="0">Später</button></div></form>`);
+  d.addEventListener('click', async e => {
+    const to = e.target.closest('[data-to]'), keep = e.target.closest('[data-keep]');
+    if (!to && !keep) return;
+    try {
+      if (to) { await rpc('hand_over', { p_id: r.id, p_to: to.dataset.to }); d.close(); toast('Abgegeben an ' + name(to.dataset.to) + '. Danke!'); location.hash = '#/meine'; return; }
+      await rpc('keep_request', { p_id: r.id }); d.close(); toast('Alles klar, du behältst sie. Die anderen bekommen ein Danke.'); route(true);
+    } catch (err) { fail(err); }
+  });
+}
 async function renderRequest(id) {
   const r = await q(sb.from('requests').select('*').eq('id', id).maybeSingle());
   if (!r) { app().innerHTML = header('Nicht gefunden', '#/') + `<main class="wrap"><div class="card empty">Diese Anfrage gibt es nicht mehr.</div></main>`; return; }
@@ -1158,6 +1197,9 @@ async function renderRequest(id) {
       <h1>${esc(r.title)}</h1>
       <p class="muted">Von ${esc(name(r.created_by))}${r.entered_by ? ` (eingetragen von ${esc(name(r.entered_by))})` : ''} · ${esc(dueText(r))}${r.assignee ? ` · ${isParent() ? esc(name(r.assignee)) + ' kümmert sich darum' : 'übernommen von ' + esc(name(r.assignee))}` : ''}</p>
       ${stampLine(r)}
+      ${calNote(r)}
+      ${(mine || isAdmin()) && r.status === 'uebernommen' && (r.offers || []).length ? `<button class="offerline" data-act="offers"><span>🙋 <b>${r.offers.length === 1 ? esc(name(r.offers[0])) + ' kann' : r.offers.length + ' können'} das auch</b></span><span class="muted">Ansehen ›</span></button>` : ''}
+      ${canOffer(r) && (r.offers || []).includes(me.id) ? `<p class="muted" style="margin:0">Du hast angeboten zu helfen. ${esc(name(r.assignee))} entscheidet, ob er oder sie abgibt.</p>` : ''}
       ${r.note ? `<p style="white-space:pre-wrap">${esc(r.note)}</p>` : ''}
       ${audio ? `<div><small class="muted">Sprachnachricht</small><audio controls preload="none" src="${esc(audio)}" style="width:100%"></audio></div>` : ''}
       ${r.status === 'gemeldet' ? `<div class="forbox">${esc(name(r.assignee))} hat die Aufgabe als erledigt gemeldet${r.reported_at ? ' (' + ago(r.reported_at) + ')' : ''}.${canConfirm(r) ? ' Bitte abhaken, wenn alles passt.' : ' Jetzt fehlt nur noch der Haken vom Auftraggeber.'}</div>` : ''}
@@ -1167,6 +1209,7 @@ async function renderRequest(id) {
       ${canRemind ? `<button class="btn sec" data-act="remind" style="align-self:flex-start" ${remindedRecently ? 'disabled' : ''}>${IC.bell} ${remindedRecently ? 'Erinnert um ' + fmtTime(r.nudged_at) + ' Uhr' : r.assignee ? esc(name(r.assignee)) + ' erinnern' : 'Helfer erinnern'}</button>` : ''}
       <div class="row">
         ${!isParent() && r.status === 'offen' && (isForMe(r) || r.type === 'notfall') ? `<button class="btn ok" data-act="take">Ich übernehme das</button>` : ''}
+        ${canOffer(r) ? `<button class="btn ${(r.offers || []).includes(me.id) ? 'ghost' : 'sec'}" data-act="offer">${(r.offers || []).includes(me.id) ? '✓ Angeboten – zurücknehmen' : '🙋 Ich kann das auch'}</button>` : ''}
         ${mine && r.status === 'uebernommen' ? `<button class="btn ok" data-act="report">${IC.tick} Ich bin fertig</button>` : ''}
         ${mine && r.status === 'uebernommen' && icsOk() ? `<button class="btn sec" data-act="ics">${IC.cal} In meinen Kalender</button>` : ''}
         ${(mine || isAdmin()) && r.status === 'uebernommen' ? `<button class="btn warn" data-act="giveback">Abgeben</button>` : ''}
@@ -1216,6 +1259,13 @@ async function renderRequest(id) {
         return;
       }
       if (act === 'ics') return requestIcsFlow(r);
+      if (act === 'offer') {
+        const was = (r.offers || []).includes(me.id);
+        await rpc('offer_request', { p_id: id });
+        toast(was ? 'Angebot zurückgenommen.' : 'Danke! ' + name(r.assignee) + ' bekommt Bescheid und kann dir die Aufgabe geben.');
+        return route(true);
+      }
+      if (act === 'offers') return offersDialog(r);
       if (act === 'remind') { await rpc('remind_request', { p_id: id }); toast(r.assignee ? name(r.assignee) + ' wird erinnert.' : 'Die Helfer werden erinnert.'); return route(true); }
       if (act === 'print') return printShopping(r, items);
       if (act === 'bon') return receiptDialog(r, false);
@@ -1276,12 +1326,14 @@ function receiptDialog(r, thenReport) {
 }
 
 /* ---------- Helfer ---------- */
+let takenOpen = false;
 async function renderHelper(tab) {
   const rows = await q(sb.from('requests').select('*').in('status', ['offen', 'uebernommen', 'gemeldet']).order('created_at', { ascending: true }));
   const urgent = r => (r.type === 'notfall' ? 0 : 1);
   const open = rows.filter(r => r.status === 'offen' && (r.type === 'notfall' || isForMe(r))).sort((a, b) => urgent(a) - urgent(b));
   const mine = rows.filter(r => ['uebernommen', 'gemeldet'].includes(r.status) && r.assignee === me.id).sort((a, b) => urgent(a) - urgent(b) || (a.status === 'gemeldet') - (b.status === 'gemeldet'));
   const toConfirm = rows.filter(r => r.status === 'gemeldet' && canConfirm(r) && (isAdmin() || r.created_by === me.id || r.entered_by === me.id));
+  const taken = rows.filter(canOffer);
   const list = tab === 'meine' ? mine : open;
   const appts = tab === 'offen' && apptsVisible() ? await upcomingAppointments(5, 7) : [];
   const shopIds = list.filter(r => r.type === 'einkauf').map(r => r.id);
@@ -1304,12 +1356,15 @@ async function renderHelper(tab) {
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
     <div class="list">${list.length ? list.map(r => reqCard(r, { from: true, thumbs: thumbs(r) })).join('') :
       `<div class="card empty"><span class="fig">${BUTLER}</span>${tab === 'meine' ? 'Du hast gerade nichts übernommen. Schau unter „Offen“.' : 'Alles erledigt. Danke!'}</div>`}</div>
+    ${tab === 'offen' && taken.length ? `<details class="taken" ${takenOpen ? 'open' : ''}><summary>🙋 Schon vergeben (${taken.length}) <small class="muted">– du kannst trotzdem anbieten</small></summary>
+      <div class="list" style="margin-top:12px">${taken.map(r => reqCard(r, { from: true })).join('')}</div></details>` : ''}
     ${tab === 'offen' ? helperInvitesLater(invs) : ''}
     ${tab === 'offen' && apptsVisible() ? `<div class="row between" style="margin:28px 0 12px"><h2>Termine diese Woche</h2><a class="btn ghost small" href="#/termine">Alle Termine</a></div>
       <div class="list">${appts.length ? appts.map(apptCard).join('') : '<div class="card empty">Keine Termine in den nächsten 7 Tagen.</div>'}</div>` : ''}
   </main>` + tabs(tab, { offen: open.length + toConfirm.length + invs.filter(i => !i.replies.some(r => r.profile_id === me.id)).length, meine: busy });
   bindHeader();
   app().onclick = null;
+  const det = $('details.taken'); if (det) det.ontoggle = () => { takenOpen = det.open; };
   bindInviteButtons(invs);
 }
 
@@ -1500,7 +1555,7 @@ async function renderProfile() {
       <p class="muted">Angemeldet: ${accounts().map(a => esc(a.username)).join(', ')}</p>
       <div class="row"><a class="btn sec" href="#/login/weitere">Weitere Person anmelden</a>${accounts().length > 1 ? `<a class="btn sec" href="#/wer">Person wechseln</a>` : ''}
       <button class="btn ghost" data-act="logout">${esc(me.display_name)} abmelden</button></div></div>
-    <p class="muted" style="text-align:center">Butler · Version 7<br><small>©2027 Thomas Schröder</small></p>
+    <p class="muted" style="text-align:center">Butler · Version ${APP_VERSION}<br><small>©2027 Thomas Schröder</small></p>
   </div></main>` + (isParent() ? '' : tabs('profil'));
   bindHeader();
   const av = $('[data-avatar]');
@@ -1626,7 +1681,7 @@ async function renderAdmin(section) {
   </div></details></main>` + tabs('admin');
   bindHeader();
   // Suchbegriffe, die nicht im Kachel-Text stehen (z. B. einzelne Schalter)
-  const KW = { kacheln: 'radio regenradar wetter einladung einladen einkauf fahrt arzt notfallknopf termine abfall fotos check-in checkin eigene termine kalender', funktionen: 'was steht heute an heute-zeile stempel anruf rückruf danke geschichten fragen check-in zeit alte aufgaben sicherheit passwort kennwort notfall terminkalender termine helfer', versionen: 'version update aktualisieren bibliothek sicherheitsupdate geräte handy', spiel: 'punkte rangliste sammelkarten karten belohnung pfannkuchen enkel stempel abzeichen', benutzer: 'passwort führerschein gruppe familie person abzeichen sammelkarten stempel punkte ausblenden eingeschränkt fotofreigabe kalender regenradar radio diashow startseite kennwort', alarm: 'sms anruf alexa licht webhook notfall', texte: 'push mitteilung handy', namen: 'mama papa oma opa', medikamente: 'tabletten pille', push: 'mitteilung handy glocke' };
+  const KW = { kacheln: 'radio regenradar wetter einladung einladen einkauf fahrt arzt notfallknopf termine abfall fotos check-in checkin eigene termine kalender', funktionen: 'was steht heute an heute-zeile stempel anruf rückruf danke geschichten fragen check-in zeit alte aufgaben sicherheit passwort kennwort notfall terminkalender termine helfer', versionen: 'ampel unterstützt version update aktualisieren bibliothek sicherheitsupdate geräte handy', spiel: 'punkte rangliste sammelkarten karten belohnung pfannkuchen enkel stempel abzeichen', benutzer: 'sprechmodus sprech-modus sprechen aufnahme mikrofon freigeben foto freigeben passwort führerschein gruppe familie person abzeichen sammelkarten stempel punkte ausblenden eingeschränkt fotofreigabe kalender regenradar radio diashow startseite kennwort', alarm: 'sms anruf alexa licht webhook notfall', texte: 'push mitteilung handy', namen: 'mama papa oma opa', medikamente: 'tabletten pille', push: 'mitteilung handy glocke' };
   const tiles = [...app().querySelectorAll('#amain .tile, #aadv .tile')];
   tiles.forEach(t => t.dataset.s = (t.textContent + ' ' + (KW[(t.getAttribute('href') || '').split('/').pop()] || '')).toLowerCase());
   $('#asq').oninput = e => {
@@ -1762,9 +1817,12 @@ function userOptsHtml(p) {
   const rad = Array.isArray(o.start_radio) ? o.start_radio : [];
   return `<label class="f">Was ${esc(p.display_name)} darf und sieht</label>
     ${p.role !== 'admin' ? ck('eingeschraenkt', 'Eingeschränkter Benutzer', p.role === 'eltern' ? 'Kein Notfall-Knopf auf der Startseite.' : 'Kann nichts für Oma und Opa eintragen (kein „im Auftrag“) und hat keinen Notfall-Knopf.') : ''}
-    ${p.role === 'helfer' ? ck('fotofreigabe', 'Fotos erst nach Freigabe zeigen', 'Neue Fotos dieser Person erscheinen erst, wenn Oma, Opa oder der Admin sie freigeben.') : ''}
+    ${p.role !== 'admin' ? ck('foto_freigeben', 'Darf Fotos freigeben', 'Sieht neue Fotos, die auf Freigabe warten (Hinweis an der Glocke), und kann sie freigeben. Der Admin darf das immer.') : ''}
+    ${p.role === 'helfer' ? ck('fotofreigabe', 'Fotos erst nach Freigabe zeigen', 'Neue Fotos dieser Person erscheinen erst, wenn jemand mit dem Recht „Darf Fotos freigeben“ oder der Admin sie freigibt.') : ''}
     ${ck('kalender', '„In meinen Kalender“ anbieten', 'Ausgeschaltet: keine Kalender-Knöpfe und keine Frage nach dem Übernehmen.', true)}
-    ${p.role === 'eltern' ? `<label class="f">Startseite von ${esc(p.display_name)}</label>
+    ${p.role === 'eltern' ? `${ck('sprechmodus', 'Sprech-Modus', 'Beim Öffnen der App startet sofort eine Sprachaufnahme, der Bildschirm pulsiert. Ein Tipp irgendwo schickt sie als Text und Ton an alle Helfer.')}
+      <div class="forbox" style="margin:4px 0 10px">⚠️ <b>Nach der Einrichtung auf dem Gerät testen:</b> App öffnen, etwas sagen, tippen. Das Mikrofon muss erlaubt sein; das iPhone fragt eventuell noch einmal nach.</div>
+      <label class="f">Startseite von ${esc(p.display_name)}</label>
       <label class="f" for="uhp" style="font-weight:500;margin-top:4px">„Was steht heute an?“ steht …</label>
       <select class="in-f" id="uhp">${HEUTE_POS.map(([k, l]) => `<option value="${k}" ${(o.heute_pos || 'oben') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${setting('today_line', false) ? '' : '<small class="muted">Die Zeile ist gerade ganz ausgeschaltet (Verwalten → Weitere Funktionen).</small>'}
@@ -2233,6 +2291,134 @@ function bindVoice(root, target) {
   return st;
 }
 
+/* =====================================================================
+   Version 10: Sprech-Modus für Oma/Opa (im Admin pro Person einschaltbar)
+   App öffnen → Aufnahme startet sofort, der Hintergrund pulsiert.
+   Ein Tipp irgendwo schickt Text und Ton an alle Helfer, das Pulsieren hört auf.
+   Der nächste Tipp startet eine neue Aufnahme – beliebig oft.
+   ===================================================================== */
+let speakPending = true, speakEl = null, speakSt = null, speakHiddenAt = 0;
+const speakOn = () => isParent() && !!uo('sprechmodus');
+const speakTile = () => { const L = (cache.tiles || []).filter(t => t.kind === 'anfrage'); return L.find(t => t.key === 'sonst') || L.find(t => t.active) || L[0]; };
+function maybeSpeak() {
+  if (!speakPending || speakEl || !speakOn() || $('dialog[open]')) return;
+  const h = location.hash.replace(/^#\/?/, '');
+  if (h && h !== 'anfragen') return;     // nur auf der Startseite
+  speakPending = false;
+  openSpeak();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    speakHiddenAt = Date.now();
+    if (speakSt?.on) speakAbort();        // App weggelegt: nichts halb Aufgenommenes verschicken
+  } else if (speakHiddenAt && Date.now() - speakHiddenAt > 15000) {
+    speakPending = true;
+    if (speakEl) closeSpeak();
+    setTimeout(maybeSpeak, 400);
+  }
+});
+function openSpeak() {
+  if (!speakTile()) return;
+  speakEl = document.createElement('div');
+  speakEl.className = 'speak';
+  speakEl.setAttribute('role', 'button');
+  speakEl.innerHTML = `<div class="speak-in"><div class="speak-mic">${IC.mic}</div>
+    <h1 id="spk-h"></h1><p class="speak-live" id="spk-t"></p><p class="speak-sub" id="spk-s"></p></div>
+    <button type="button" class="btn sec speak-home" data-home>${IC.back} Zur Startseite</button>`;
+  document.body.appendChild(speakEl);
+  document.body.classList.add('speaking');
+  speakEl.addEventListener('click', e => {
+    if (e.target.closest('[data-home]')) { e.stopPropagation(); return closeSpeak(); }
+    if (!speakSt) return;
+    if (speakSt.on) return speakSend();
+    if (speakSt.state !== 'sending') speakStart();
+  });
+  speakSt = { on: false, state: 'idle' };
+  speakStart();
+}
+function closeSpeak() {
+  speakAbort();
+  speakEl?.remove(); speakEl = null; speakSt = null;
+  document.body.classList.remove('speaking');
+}
+function speakShow(state, h, sub, live = '') {
+  if (!speakEl) return;
+  if (speakSt) speakSt.state = state;
+  speakEl.className = 'speak ' + state;
+  $('#spk-h', speakEl).textContent = h;
+  $('#spk-s', speakEl).textContent = sub;
+  $('#spk-t', speakEl).textContent = live;
+}
+function speakStop(st) {
+  st.on = false;
+  try { st.rec && (st.rec.onend = null, st.rec.stop()); } catch { }
+  return new Promise(res => {
+    const done = () => { st.stream?.getTracks().forEach(t => t.stop()); res(); };
+    if (st.mr && st.mr.state !== 'inactive') { st.mr.onstop = done; try { st.mr.stop(); } catch { done(); } } else done();
+  });
+}
+function speakAbort() { if (speakSt?.on) speakStop(speakSt); }
+async function speakStart() {
+  const st = speakSt = { on: true, state: 'rec', chunks: [], text: '', interim: '', started: Date.now(), mr: null, rec: null, stream: null };
+  speakShow('rec', 'Ich höre zu …', 'Sprechen Sie einfach. Wenn Sie fertig sind, tippen Sie irgendwo auf den Bildschirm.');
+  try {
+    st.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!st.on) { st.stream.getTracks().forEach(t => t.stop()); return; }
+    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
+    st.mr = new MediaRecorder(st.stream, type ? { mimeType: type } : undefined);
+    st.mr.ondataavailable = e => { if (e.data.size) st.chunks.push(e.data); };
+    st.mr.start(1000);
+  } catch (e) { console.warn('Sprech-Modus: Aufnahme', e); st.mr = null; }
+  if (SpeechRec && st.on) {
+    const go = () => {
+      try {
+        const r = st.rec = new SpeechRec();
+        r.lang = 'de-DE'; r.continuous = true; r.interimResults = true;
+        r.onresult = e => {
+          let fin = '', mid = '';
+          for (let k = e.resultIndex; k < e.results.length; k++) (e.results[k].isFinal ? (fin += ' ' + e.results[k][0].transcript) : (mid += ' ' + e.results[k][0].transcript));
+          if (fin.trim()) st.text = (st.text + ' ' + fin.trim()).trim();
+          st.interim = mid.trim();
+          if (speakSt === st && st.on) $('#spk-t', speakEl).textContent = (st.text + ' ' + st.interim).trim();
+        };
+        r.onerror = ev => console.warn('Sprech-Modus: Spracherkennung', ev.error);
+        // manche Geräte hören nach einer Pause auf – dann weiter zuhören, solange aufgenommen wird
+        r.onend = () => { if (st.on && speakSt === st) setTimeout(() => st.on && go(), 250); };
+        r.start();
+      } catch (e) { st.rec = null; }
+    };
+    go();
+  }
+  if (!st.mr && !st.rec) {
+    st.on = false;
+    speakShow('idle', 'Bitte einmal tippen', 'Dann kann ich zuhören. Klappt es nicht, muss das Mikrofon in den Einstellungen des Geräts erlaubt werden.');
+  }
+}
+async function speakSend() {
+  const st = speakSt; if (!st?.on) return;
+  speakShow('sending', 'Wird geschickt …', 'Einen Moment bitte.', (st.text + ' ' + st.interim).trim());
+  await speakStop(st);
+  const text = (st.text + ' ' + (st.interim || '')).replace(/\s+/g, ' ').trim();
+  const blob = st.chunks.length ? new Blob(st.chunks, { type: st.mr?.mimeType || 'audio/mp4' }) : null;
+  const dur = Date.now() - st.started;
+  if (!text && (!blob || dur < 1500)) return speakShow('idle', 'Ich habe nichts gehört', 'Tippen Sie auf den Bildschirm und sprechen Sie noch einmal.');
+  const t = speakTile();
+  let audio = null;
+  try { if (blob) audio = await uploadVoice(blob); } catch (e) { console.warn('Sprech-Modus: Ton hochladen', e); }
+  if (!text && !audio) return speakShow('error', 'Das hat leider nicht geklappt', 'Bitte tippen Sie und versuchen Sie es noch einmal.');
+  const title = text ? (text.length > 80 ? text.slice(0, 78).replace(/\s+\S*$/, '') + ' …' : text) : 'Sprachnachricht';
+  try {
+    await rpc('create_request', { p_type: t.key, p_title: title.slice(0, 140), p_note: text.slice(0, 1000), p_due_kind: 'woche', p_due_date: null, p_depart_at: null,
+      p_store: null, p_target_group: null, p_target_person: null, p_for: null, p_audio: audio });
+  } catch (e) {
+    console.warn('Sprech-Modus: senden', e);
+    return speakShow('error', 'Das hat leider nicht geklappt', 'Bitte prüfen Sie das Internet und tippen Sie, um es noch einmal zu sagen.');
+  }
+  try { navigator.vibrate?.(120); } catch { }
+  speakShow('done', '✓ Abgeschickt', 'Ihre Helfer sind benachrichtigt. Möchten Sie noch etwas sagen? Dann tippen Sie einfach noch einmal.', text);
+  softRefresh();
+}
+
 /* ---------- Töne (nur solange die App offen ist) ---------- */
 const SOUND_KEY = 'butler-sound';
 const SOUNDS = {
@@ -2419,7 +2605,7 @@ async function latestPhoto() {
 async function renderPhotos() {
   const [all, mem] = await Promise.all([q(sb.from('photos').select('*').order('created_at', { ascending: false }).limit(120)),
     setting('stories_on') ? q(sb.from('stories').select('*').not('answered_at', 'is', null).order('answered_at', { ascending: false }).limit(40)) : []]);
-  const canApprove = isAdmin() || isParent();
+  const canApprove = canApprovePhotos();
   // Version 9: Fotos mit Freigabe – erst sichtbar, wenn Oma/Opa oder der Admin sie freigeben
   const pending = all.filter(r => r.approved === false && (canApprove || r.created_by === me.id));
   const rows = all.filter(r => r.approved !== false);
@@ -2613,7 +2799,7 @@ function recordStoryDialog(question, person) {
     <label class="f" for="sa">Aufschreiben</label><textarea class="in-f" id="sa" maxlength="5000" rows="4"></textarea>
     <label class="f" for="sp">Ein Foto dazu (freiwillig, z. B. ein altes Bild)</label><input class="in-f" id="sp" type="file" accept="image/*">
     <img id="spv" alt="" style="display:none;width:100%;border-radius:14px;margin-top:10px"></div>
-    <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Als Erinnerung speichern</button></div></form>`);
+    <div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">${IC.tick} Speichern</button></div></form>`);
   const voice = bindVoice(d, d.querySelector('#sa'));
   let photo = null;
   d.querySelector('#sp').onchange = async ev => {
@@ -3229,7 +3415,7 @@ const LIBS = [
   ['web-push', 'Push-Funktion bei Supabase', () => PUSH_LIBS['web-push']],
   ['@supabase/supabase-js', 'Supabase-Verbindung (Push-Funktion)', () => PUSH_LIBS['@supabase/supabase-js']]
 ];
-const PUSH_LIBS = { 'web-push': '3.6.7', '@supabase/supabase-js': '2.119.2' }; // so steht es in push/index.ts
+const PUSH_LIBS = { 'web-push': '4.0.0', '@supabase/supabase-js': '2.120.0' }; // so steht es in push/index.ts
 const vParts = v => String(v || '').split('.').map(n => parseInt(n, 10) || 0);
 const vNewer = (a, b) => { const x = vParts(a), y = vParts(b); for (let k = 0; k < 3; k++) { if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) > (y[k] || 0); } return false; };
 async function latestApp() {
@@ -3240,10 +3426,14 @@ async function adminVersions() {
   bindHeader();
   const [newest, rows] = await Promise.all([latestApp(), q(sb.from('app_devices').select('*').order('seen_at', { ascending: false })).catch(() => null)]);
   const libs = await Promise.all(LIBS.map(async ([pkg, label, cur]) => {
-    let latest = null;
-    try { latest = (await (await fetch('https://registry.npmjs.org/' + pkg.replace('/', '%2F') + '/latest', { cache: 'no-store' })).json()).version; } catch { }
-    return { pkg, label, cur: cur(), latest };
+    let latest = null, dep = false; const c = cur();
+    const reg = v => fetch('https://registry.npmjs.org/' + pkg.replace('/', '%2F') + '/' + v, { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
+    try { const [l, mine] = await Promise.all([reg('latest'), c ? reg(c).catch(() => null) : null]); latest = l?.version || null; dep = !!mine?.deprecated; } catch { }
+    return { pkg, label, cur: c, latest, dep };
   }));
+  // Version 10: Ampel – grün aktuell, gelb älter aber noch unterstützt (gleiche Hauptversion), rot nicht mehr unterstützt
+  const amp = l => !l.cur ? ['', 'unbekannt', ''] : !l.latest ? ['', 'nicht abrufbar', ''] : l.dep || vParts(l.cur)[0] < vParts(l.latest)[0] ? ['bad', 'nicht mehr unterstützt', 'r']
+    : vNewer(l.latest, l.cur) ? ['warn', 'unterstützt, Update da', 'y'] : ['ok', 'aktuell', 'g'];
   const old = d => Date.now() - new Date(d) > 30 * 864e5;
   app().innerHTML = header('Geräte und Versionen', '#/admin') + `<main class="wrap" style="max-width:860px"><div class="stack">
     <h1>Geräte und Versionen</h1>
@@ -3255,10 +3445,11 @@ async function adminVersions() {
     </div>
     <div class="card stack"><h2>Bausteine (Sicherheitsupdates)</h2>
       <p class="muted">Supabase hält seine Server selbst aktuell. Diese Bausteine stecken in der App bzw. in der Push-Funktion und werden mit jeder neuen Butler-Version geprüft.</p>
-      <div class="vtable">${libs.map(l => { const upd = l.latest && vNewer(l.latest, l.cur); return `<div class="vrow"><span class="grow"><b>${esc(l.label)}</b><br><small class="muted">${esc(l.pkg)}</small></span>
+      <div class="vtable">${libs.map(l => { const a = amp(l); return `<div class="vrow"><span class="grow"><b>${esc(l.label)}</b><br><small class="muted">${esc(l.pkg)}</small></span>
         <span class="vnums"><small class="muted">eingebaut</small> <b>${esc(l.cur || '?')}</b><br><small class="muted">aktuell</small> <b>${esc(l.latest || '–')}</b></span>
-        <span class="pill ${!l.latest ? '' : upd ? 'warn' : 'ok'}">${!l.latest ? 'nicht abrufbar' : upd ? 'Update da' : '✓ aktuell'}</span></div>`; }).join('')}</div>
-      <small class="muted">„Update da“ heißt nicht, dass etwas kaputt ist. Claude prüft bei der nächsten Version, ob das Update nötig und sicher ist.</small>
+        <span class="amp ${a[2]}" aria-hidden="true"><i></i><i></i><i></i></span><span class="pill ${a[0]}">${a[1]}</span></div>`; }).join('')}</div>
+      <div class="amplegend"><span><span class="amp g"><i></i><i></i><i></i></span> aktuell</span><span><span class="amp y"><i></i><i></i><i></i></span> nicht die neueste, bekommt aber noch Sicherheitsupdates (sicher)</span><span><span class="amp r"><i></i><i></i><i></i></span> nicht mehr unterstützt – bitte bei der nächsten Version erneuern</span></div>
+      <small class="muted">Gelb heißt nicht, dass etwas kaputt ist. Claude prüft bei jeder neuen Version, ob ein Update nötig und sicher ist.</small>
     </div></div></main>` + tabs('admin');
   bindHeader();
 }
@@ -3609,7 +3800,7 @@ async function todayLine(meds, invs) {
   const today = todayKey();
   const pIds = parentsList().map(p => p.id);
   const [appts, reqs] = await Promise.all([upcomingAppointments(20, 14),
-    q(sb.from('requests').select('id,type,title,status,assignee,depart_at,due_kind,due_date,created_by').in('status', ['uebernommen', 'gemeldet']).not('assignee', 'is', null))]);
+    q(sb.from('requests').select('id,type,title,status,assignee,depart_at,due_kind,due_date,created_by,cal_at').in('status', ['uebernommen', 'gemeldet']).not('assignee', 'is', null))]);
   const lines = [];
   const mineA = appts.filter(a => a.person === me.id || pIds.includes(a.person));
   const todayA = mineA.filter(a => dayKey(a.starts_at) === today && new Date(a.starts_at) > Date.now() - 3600e3);
@@ -3617,8 +3808,8 @@ async function todayLine(meds, invs) {
   else if (mineA.length) { const a = mineA[0]; lines.push([IC.cal, `Nächster Termin: <b>${esc(fmtDay(a.starts_at))}, ${hm(a.starts_at)} Uhr</b> ${esc(a.title)}`]); }
   // Wer kommt heute?
   const comes = new Map();
-  reqs.filter(r => pIds.includes(r.created_by) && r.assignee && ((r.depart_at && dayKey(r.depart_at) === today) || (r.due_kind === 'heute') || (r.due_kind === 'datum' && r.due_date === today)))
-    .forEach(r => comes.set(r.assignee, (comes.get(r.assignee) || []).concat(r.depart_at ? 'fährt um ' + hm(r.depart_at) + ' Uhr' : r.title)));
+  reqs.filter(r => pIds.includes(r.created_by) && r.assignee && ((r.depart_at && dayKey(r.depart_at) === today) || (r.cal_at && dayKey(r.cal_at) === today) || (!r.cal_at && r.due_kind === 'heute') || (!r.cal_at && r.due_kind === 'datum' && r.due_date === today)))
+    .forEach(r => comes.set(r.assignee, (comes.get(r.assignee) || []).concat(r.depart_at ? 'fährt um ' + hm(r.depart_at) + ' Uhr' : r.cal_at ? 'um ' + hm(r.cal_at) + ' Uhr: ' + r.title : r.title)));
   invs.filter(i => dayKey(i.starts_at) === today && pIds.includes(i.host)).forEach(i => i.replies.filter(r => r.answer === 'ja')
     .forEach(r => comes.set(r.profile_id, (comes.get(r.profile_id) || []).concat(hm(i.starts_at) + ' Uhr ' + themeOf(i.theme)[1]))));
   if (comes.size) lines.push([IC.besuch, `Heute kommt ${[...comes.entries()].map(([pid, w]) => `<b>${esc(name(pid))}</b> <small>(${esc(w.slice(0, 2).join(', '))})</small>`).join(', ')}`]);
@@ -3630,7 +3821,8 @@ async function todayLine(meds, invs) {
   }
   invs.filter(i => dayKey(i.starts_at) === today && pIds.includes(i.host)).forEach(i => { const y = i.replies.filter(r => r.answer === 'ja').length;
     lines.unshift([`<span class="emo" aria-hidden="true">${themeOf(i.theme)[1]}</span>`, `<b>${hm(i.starts_at)} Uhr</b> ${esc(i.title)} · ${y} ${y === 1 ? 'kommt' : 'kommen'}`]); });
-  if (!lines.length) lines.push([IC.sun, 'Heute steht nichts Besonderes an. Einen schönen Tag!']);
+  // Version 10: an ruhigen Tagen nur eine schmale Zeile
+  if (!lines.length) return `<div class="card todayline slim"><span class="emo" aria-hidden="true">☀️</span><span><b>Heute nichts Besonderes.</b> Einen schönen Tag!</span></div>`;
   const body = `<h2>${IC.today} Was steht heute an?</h2><ul>${lines.map(([ic, t]) => `<li>${ic}<span>${t}</span></li>`).join('')}</ul>`;
   return openMeds.length ? `<a class="card todayline tap" href="#/tabletten">${body}<span class="taphint">${IC.pill} Tabletten abhaken ›</span></a>` : `<div class="card todayline">${body}</div>`;
 }
