@@ -8,7 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active';
 const DOMAIN = '@butler.app';
-const APP_VERSION = '10';
+const APP_VERSION = '10.1';
 
 const TYPES = {
   einkauf: ['Einkaufen', 'Mit Bildern wie im Laden'],
@@ -2238,6 +2238,16 @@ function shrinkImage(file, max = 1600, keepPng) {
 
 /* ---------- Sprachnachricht mit Abschrift ---------- */
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+// Version 10.1: Bildschirm bleibt an, solange aufgenommen wird (sonst geht das Handy nach ca. 20 s in Stand-by und die Aufnahme bricht ab)
+let wakeLock = null, wakeWant = false;
+async function wakeOn() {
+  wakeWant = true;
+  try { if (!wakeLock && navigator.wakeLock?.request) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } }
+  catch (e) { console.warn('Bildschirm anlassen', e); }
+}
+function wakeOff() { wakeWant = false; try { wakeLock?.release(); } catch { } wakeLock = null; }
+// nach dem Zurückkehren in die App wieder anfordern, falls noch aufgenommen wird
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wakeWant && !wakeLock) wakeOn(); });
 function voiceBox() {
   if (!navigator.mediaDevices?.getUserMedia && !SpeechRec) return '';
   return `<div class="voice"><button type="button" class="btn sec" data-voice>${IC.mic} Sprechen statt tippen</button>
@@ -2255,6 +2265,7 @@ function bindVoice(root, target) {
     if (st.mr && st.mr.state !== 'inactive') { st.mr.onstop = () => { finish(); res(); }; st.mr.stop(); } else { finish(); res(); }
   });
   function finish() {
+    wakeOff();
     st.stream?.getTracks().forEach(t => t.stop());
     if (st.chunks.length) {
       st.blob = new Blob(st.chunks, { type: st.mr?.mimeType || 'audio/mp4' });
@@ -2265,6 +2276,7 @@ function bindVoice(root, target) {
   b.onclick = async () => {
     if (st.on) return st.stop();
     st.on = true; st.chunks = []; st.blob = null;
+    wakeOn();
     b.innerHTML = IC.mic + ' Fertig gesprochen'; b.classList.add('red');
     label.textContent = 'Ich höre zu …';
     try {
@@ -2286,7 +2298,7 @@ function bindVoice(root, target) {
         r.start();
       } catch (e) { st.rec = null; }
     }
-    if (!st.mr && !st.rec) { st.on = false; b.innerHTML = IC.mic + ' Sprechen statt tippen'; b.classList.remove('red'); toast('Das Mikrofon ist nicht erlaubt. Bitte in den Einstellungen des Geräts erlauben.', true); }
+    if (!st.mr && !st.rec) { st.on = false; wakeOff(); b.innerHTML = IC.mic + ' Sprechen statt tippen'; b.classList.remove('red'); toast('Das Mikrofon ist nicht erlaubt. Bitte in den Einstellungen des Geräts erlauben.', true); }
   };
   return st;
 }
@@ -2350,7 +2362,7 @@ function speakShow(state, h, sub, live = '') {
   $('#spk-t', speakEl).textContent = live;
 }
 function speakStop(st) {
-  st.on = false;
+  st.on = false; wakeOff();
   try { st.rec && (st.rec.onend = null, st.rec.stop()); } catch { }
   return new Promise(res => {
     const done = () => { st.stream?.getTracks().forEach(t => t.stop()); res(); };
@@ -2361,6 +2373,7 @@ function speakAbort() { if (speakSt?.on) speakStop(speakSt); }
 async function speakStart() {
   const st = speakSt = { on: true, state: 'rec', chunks: [], text: '', interim: '', started: Date.now(), mr: null, rec: null, stream: null };
   speakShow('rec', 'Ich höre zu …', 'Sprechen Sie einfach. Wenn Sie fertig sind, tippen Sie irgendwo auf den Bildschirm.');
+  wakeOn();
   try {
     st.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     if (!st.on) { st.stream.getTracks().forEach(t => t.stop()); return; }
@@ -2390,7 +2403,7 @@ async function speakStart() {
     go();
   }
   if (!st.mr && !st.rec) {
-    st.on = false;
+    st.on = false; wakeOff();
     speakShow('idle', 'Bitte einmal tippen', 'Dann kann ich zuhören. Klappt es nicht, muss das Mikrofon in den Einstellungen des Geräts erlaubt werden.');
   }
 }
